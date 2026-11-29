@@ -19,6 +19,38 @@ function evaluate(code,deps={}){const c={Date,Intl,console,useMemo:fn=>fn(),...d
  const midnight={...newBill,payment_history:[{id:'before',amount:25,paid_at:'2026-10-23T18:29:59Z',payment_mode:'Cash'},{id:'after',amount:75,paid_at:'2026-10-23T18:30:00Z',payment_mode:'UPI'}]};assert.equal(report.cashTallyForPeriod([midnight],today,today).received,75);assert.equal(report.cashTallyForPeriod([midnight],'2026-10-23','2026-10-23').received,25);pass('India midnight boundary uses receipt dates regardless of machine timezone');
  const refunded={...full,...ledger.withPaymentHistory(full,{amount_paid:850},'refund','2026-10-26T06:00:00Z')};assert.equal(report.cashTallyForPeriod([refunded],'2026-10-26','2026-10-26').received,-50);assert.equal(report.cashTallyForPeriod([refunded],today,today).received,500);pass('negative corrections/refunds affect their receipt day without moving prior receipts');
  const legacy={id:'legacy',amount:500,amount_paid:200,created_at:'2026-09-01T06:00:00Z'};assert.equal(report.cashTallyForPeriod([legacy],today,today).received,0);assert.equal(report.cashTallyForPeriod([legacy],'2026-09-01','2026-09-01').received,200);pass('legacy records keep the existing fallback; unknown historic payment dates are not fabricated as today');
+ const dueHistory=load('src/lib/dueCollectionHistory.ts');
+ const cleared={...oldBill,status:'Paid',amount_paid:900,payment_history:[...oldBill.payment_history,
+   {id:'last',amount:300,paid_at:'2026-10-24T18:30:00Z',payment_mode:'UPI',source:'due_collection'}]};
+ const adjusted={...cleared,status:'Partial',amount_paid:700,payment_history:[...cleared.payment_history,
+   {id:'fix',amount:-200,paid_at:'2026-10-27T05:30:00Z',payment_mode:'UPI',corrects_receipt_id:'last'},
+   {id:'reclass:out',amount:-100,paid_at:'2026-10-27T05:31:00Z',payment_mode:'Cash'},
+   {id:'reclass:in',amount:100,paid_at:'2026-10-27T05:31:00Z',payment_mode:'UPI'}]};
+ const dueRows=Array.from(dueHistory.dueCollectionHistory([cleared,newBill,legacy]),r=>[r.receipt.id,r.date]);
+ assert.deepEqual(dueRows,[['last','2026-10-25'],['part2',today],['part1',today]]);
+ const adjustedRows=dueHistory.dueCollectionHistory([adjusted]);
+ assert.equal(adjustedRows.find(r=>r.receipt.id==='last').remaining,100);
+ assert.equal(adjustedRows.find(r=>r.date==='2026-10-27').amount,-200);
+ assert.equal(dueHistory.duePeriodStart('2026-08-31','six-months'),'2026-02-28');
+ assert.equal(dueHistory.duePeriodStart('2028-03-31','month'),'2028-02-29');
+ pass('due history includes fully cleared bills, uses IST dates and links corrections without counting invoice deposits or reclassifications');
+ const clearedRows=dueHistory.clearedDueBills([cleared,adjusted,newBill,legacy]);
+ assert.equal(clearedRows.length,1);
+ assert.equal(clearedRows[0].date,'2026-10-25');
+ assert.equal(clearedRows[0].amount,300);
+ assert.equal(clearedRows[0].paid,900);
+ const split={...adjusted,amount_paid:900,status:'Paid',payment_history:[...adjusted.payment_history,
+   {id:'cash',amount:80,paid_at:'2026-10-29T08:00:00Z',payment_mode:'Cash',group_id:'split',source:'due_collection'},
+   {id:'upi',amount:120,paid_at:'2026-10-29T08:00:00Z',payment_mode:'UPI',group_id:'split',source:'due_collection'}]};
+ const closedAgain=dueHistory.clearedDueBills([split])[0];
+ assert.equal(closedAgain.date,'2026-10-29');
+ assert.equal(closedAgain.amount,200);
+ assert.equal(closedAgain.paid,900);
+ const reclassified={...cleared, payment_history:[...cleared.payment_history,
+   {id:'reclass:cash:out',amount:-100,paid_at:'2026-10-26T05:00:00Z',payment_mode:'Cash'},
+   {id:'reclass:upi:in',amount:100,paid_at:'2026-10-26T05:00:00Z',payment_mode:'UPI'}]};
+ assert.equal(dueHistory.clearedDueBills([reclassified])[0].date,'2026-10-25');
+ pass('Due Clear shows the final payment and bill total, drops reopened bills, and combines split payments on re-clearance');
  for(const [file,name] of [['src/pages/Billing.tsx','cashTally'],['src/pages/CashTally.tsx','tally']]){const value=evaluate(expression(file,name),{bills,patients:[],reportPatients:[],fromDate:today,toDate:today,cashTallyForPeriod:report.cashTallyForPeriod});assert.equal(value.received,750);assert.equal(value.previousDueReceived,500);}pass('actual Billing and Cash Tally expressions include the old bill today');
  const homeReceived=evaluate(expression('src/pages/Dashboard.tsx','todayTotalAmount'),{stats:{todayRevenue:750},todayBills:[newBill]});assert.equal(homeReceived,750);pass('home dashboard card reads actual received income, including old dues, rather than today invoice gross');
  const indiaDate=value=>value===undefined?today:businessDate(value);

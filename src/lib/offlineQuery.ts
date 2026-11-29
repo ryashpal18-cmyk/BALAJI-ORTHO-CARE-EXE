@@ -101,13 +101,13 @@ export async function offlineUpdate(table: string, rowId: string, updates: any, 
     if (table === "billing" && _collectAmount !== undefined) {
       const amount = Number(_collectAmount);
       if (existing.status === "Cancelled") throw new Error("रद्द bill पर भुगतान नहीं ले सकते");
-      const due = Math.max(Number(existing.amount || 0) - Number(existing.discount || 0) - Number(existing.amount_paid || 0), 0);
+      const due = Math.max(Math.round((Number(existing.amount || 0) - Number(existing.discount || 0) - Number(existing.amount_paid || 0)) * 100), 0) / 100;
       if (!Number.isFinite(amount) || amount <= 0 || amount > due) throw new Error("जमा राशि बकाया से अधिक या शून्य नहीं हो सकती");
       fields.amount_paid = Math.round((Number(existing.amount_paid || 0) + amount) * 100) / 100;
     }
     if(_workflowPatch) fields.workflow_data={...existing.workflow_data,..._workflowPatch,...(_workflowPatch.followup_state?{followup_history:[...(existing.workflow_data?.followup_history||[]),{date:_workflowPatch.followup_for||existing.next_followup_date,state:_workflowPatch.followup_state,checked_at:_workflowPatch.followup_checked_at||new Date().toISOString()}]}:{})};
     let changes = table === "billing" ? normalizeBill(fields, existing) : { ...fields };
-    if (table === "billing") changes = withPaymentHistory(existing, changes, _receiptId || tempId().slice(6), new Date().toISOString());
+    if (table === "billing") changes = withPaymentHistory(existing, changes, _receiptId || tempId().slice(6), new Date().toISOString(), _collectAmount !== undefined ? "due_collection" : undefined);
     const expectedBill=table==="billing"?Object.fromEntries(["amount","discount","amount_paid","status","patient_id","payment_history"].map(k=>[k,existing[k]??null])):undefined;
     const item = { mutation: { table, op: "update", rowId, payload: changes, ...(expectedBill?{expectedBill}:{}), ...(_workflowPatch ? {expectedWorkflow:existing.workflow_data||{}} : {}), ...(_expectedPaid !== undefined ? { expectedPaid: _expectedPaid } : {}) }, row: changes, idField: opts.idField || "id" };
     let saved;

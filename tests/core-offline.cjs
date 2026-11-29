@@ -56,7 +56,12 @@ function evaluate(code,ctx){return vm.runInNewContext(ts.transpile('const result
  assert.equal(remaining.length,1);assert.equal(remaining[0].id,unpaid.id);assert.equal(remaining[0]._due,60);
  assert.equal(discounted.status,'Paid');assert.equal(unpaid.status,'Partial');
  console.log('PASS welcome SMS with unchanged bill total, discount, payment and Due-page inclusion');
- let patch; e=expression(file,'handleMarkFullyPaid');await evaluate(e.node.getText(e.ast),{updateBill:{mutateAsync:async x=>patch=x},toast:()=>{}})(due[0]);assert.equal(patch.amount,1000);assert.equal(patch.amount_paid,800);assert.equal(normalizeBill(patch,{...input,id:'bill'}).status,'Paid');
+ const fullyPaid=await offline.offlineUpdate('billing',saved.id,{
+   _collectAmount:due[0]._due,_expectedPaid:300,_receiptId:'full-due',payment_mode:'Cash',
+ });
+ assert.equal(fullyPaid.amount,1000);assert.equal(fullyPaid.amount_paid,800);assert.equal(fullyPaid.status,'Paid');
+ assert.equal(fullyPaid.payment_history.at(-1).source,'due_collection');
+ assert.equal(fullyPaid.payment_history.at(-1).amount,500);
  const notices=[];e=expression(file,'handleSendSMS');await evaluate(e.node.getText(e.ast),{setSendingId:()=>{},sendSMS:async()=>({ok:false,queued:false,error:'disk full'}),getDueMessage:()=>'',toast:x=>notices.push(x)})({...due[0],patients:patient});assert.equal(notices[0].title,'SMS bhejne me dikkat hui');console.log('PASS discounted due and full-payment amount; no false SMS success');
  e=expression('src/pages/Ortho.tsx','handleSave');let caseRow;const notices2=[];await evaluate(e.node.getText(e.ast),{name:'Test Patient',mobile:'+919123456780',bodySelection:{body_part:'Arm'},fractureType:'Test',selPt:null,savingCase:{current:false},cacheGetAll:async()=>[patient],addPatient:{mutateAsync:async()=>{throw Error('Duplicate patient')}},addCase:{mutateAsync:async r=>caseRow=r},age:'',cause:'',plasterType:'POP',plasterDate:'2026-10-08',followupDays:'7',nextFU:'2026-10-15',notes:'',toast:{success:x=>notices2.push(x),error:x=>{throw Error(x)}},sendSMS:async()=>({ok:true,queued:true}),tplReminder:()=>'',resetForm:()=>{},refetchCases:()=>{},refetchFollowups:()=>{}})();assert.equal(caseRow.patient_id,patient.id);console.log('PASS Ortho save reuses local patient without any network dependency');
  store.close();fs.rmSync(testDir,{recursive:true,force:true});

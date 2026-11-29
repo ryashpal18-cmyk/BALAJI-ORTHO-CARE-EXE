@@ -1,3 +1,4 @@
+import { billDue } from '@/lib/billAmounts';
 import { cacheGetRow } from '@/lib/offlineDb';
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -11,7 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { toast } from "@/hooks/use-toast";
 
 export function CollectPayment({ bill, full = false, initiallyOpen = false, onClose }: { bill: any; full?: boolean; initiallyOpen?: boolean; onClose?: () => void }) {
-  const due = bill.status==="Cancelled" ? 0 : Math.max(Number(bill.amount || 0) - Number(bill.discount || 0) - Number(bill.amount_paid || 0), 0);
+  const due = Math.round(billDue(bill) * 100) / 100;
   const [open, setOpen] = useState(initiallyOpen);
   const [amount, setAmount] = useState(full ? String(due) : "");
   const [mode, setMode] = useState("Cash");

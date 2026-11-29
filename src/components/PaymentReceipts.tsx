@@ -1,7 +1,7 @@
 import { RecordSyncState } from './RecordSyncState';
 import { useState } from "react";
 import { paymentHistory, type Receipt } from "@/lib/paymentLedger";
-import { invoiceNumber, displayBillNumber } from "@/lib/invoiceNumber";
+import { displayBillNumber } from "@/lib/invoiceNumber";
 import { escapeHtml, writeReportDocument } from "@/lib/safeReportHtml";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -15,8 +15,9 @@ export function printPaymentReceipt(bill: any, receipt: Receipt) {
     <style>body{font:16px Arial,sans-serif;max-width:680px;margin:30px auto;padding:20px}h1{font-size:22px}p{line-height:1.7}@media print{button{display:none}}</style></head><body>
     <h1>Balaji Digital X-Ray &amp; Ortho Care Center</h1><h2>भुगतान रसीद</h2>
     <p>रसीद: ${e(receipt.id)}<br>बिल: ${e(displayBillNumber(bill))}<br>मरीज: ${e(bill.patients?.name || "")}<br>
-    दिनांक: ${e(new Date(receipt.paid_at).toLocaleString("en-IN"))}<br>
+    दिनांक: ${e(new Date(receipt.paid_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }))}<br>
     इस भुगतान की राशि: ₹${e(receipt.amount)}<br>भुगतान माध्यम: ${e(receipt.payment_mode)}</p>
+    ${receipt.corrects_receipt_id ? `<p>जमा सुधार · मूल रसीद: ${e(receipt.corrects_receipt_id)}<br>कारण: ${e(receipt.reason)}</p>` : ""}
     ${receipt.legacy ? "<p>यह पुराने बिल की कुल जमा राशि का रिकॉर्ड है; अलग भुगतान की तारीख उपलब्ध नहीं है।</p>" : ""}
     <button>Print / Save PDF</button></body></html>`);
 }
