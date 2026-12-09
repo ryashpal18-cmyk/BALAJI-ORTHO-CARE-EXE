@@ -10,7 +10,8 @@ import { patientXrays } from "@/lib/patientRecords";
 import { refreshClinicalUrl } from "@/lib/clinicalFiles";
 import { PatientStatement } from "@/components/PatientStatement";
 import { PaymentReceipts } from "@/components/PaymentReceipts";
-import { invoiceNumber } from "@/lib/invoiceNumber";
+import { displayBillNumber } from "@/lib/invoiceNumber";
+import { billDue, netBillAmount } from "@/lib/billAmounts";
 import { useEffect, useState, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { DashboardLayout } from "@/components/DashboardLayout";
@@ -26,10 +27,51 @@ import { toast } from "@/hooks/use-toast";
 import {
   ArrowLeft, User, Phone, Calendar, FileText,
   Pencil, Save, X, Pill, MapPin, Activity,
-  Image, Receipt, ClipboardList,
+  Image, Receipt, ClipboardList, Eye, MessageCircle,
 } from "lucide-react";
 
 type Tab = "bills" | "physio" | "xray" | "medicine";
+
+function ProfileInvoiceActions({ billId }: { billId: string }) {
+  const whatsapp = (window as any).electron?.whatsapp;
+  const [busy, setBusy] = useState(false);
+  if (!whatsapp) return null;
+
+  const invoiceAction = async (action: "preview" | "whatsapp") => {
+    setBusy(true);
+    try {
+      if (action === "preview") {
+        await whatsapp.pdf(billId, false);
+      } else {
+        const job = await whatsapp.enqueue(billId);
+        if (job.state === "sent") {
+          toast({ title: "यह इनवॉइस WhatsApp पर पहले ही भेजा जा चुका है।" });
+        } else if (job.state === "failed") {
+          toast({ title: "WhatsApp पेज पर इस इनवॉइस की स्थिति देखें।", variant: "destructive" });
+        } else {
+          toast({ title: "इनवॉइस PDF WhatsApp queue में है।", description: "भेजने की स्थिति WhatsApp पेज पर देखें।" });
+        }
+      }
+    } catch (error) {
+      toast({
+        title: action === "preview" ? "इनवॉइस नहीं खुला" : "इनवॉइस WhatsApp queue में नहीं जुड़ा",
+        description: error instanceof Error ? error.message : undefined,
+        variant: "destructive",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <div className="mt-2 flex flex-wrap gap-2">
+    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void invoiceAction("preview")}>
+      <Eye className="mr-1.5 h-4 w-4" /> Preview
+    </Button>
+    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void invoiceAction("whatsapp")}>
+      <MessageCircle className="mr-1.5 h-4 w-4" /> WhatsApp
+    </Button>
+  </div>;
+}
 
 export default function PatientProfile() {
   const { id } = useParams();
@@ -89,7 +131,20 @@ export default function PatientProfile() {
     }
   };
 
-  useEffect(() => { setLoading(true);setPatient(null);void fetchData(); const timer = setInterval(fetchData, 5000); return () => {loadEpoch.current++;clearInterval(timer);}; }, [id]);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setPatient(null);
+    void fetchData();
+    const unsubscribe = onQueueChange(() => { if (active) void fetchData(); });
+    const timer = setInterval(fetchData, 5000);
+    return () => {
+      active = false;
+      unsubscribe();
+      loadEpoch.current++;
+      clearInterval(timer);
+    };
+  }, [id]);
 
   const startEdit = () => {
     setEditName(patient?.name    || "");
@@ -142,9 +197,9 @@ export default function PatientProfile() {
     } catch (e: any) { toast({ title: 'Report उपलब्ध नहीं है', description: e.message, variant: 'destructive' }); }
   };
 
-  const totalBilled = bills.filter(b=>b.status!=="Cancelled").reduce((s, b) => s + Math.max(Number(b.amount || 0) - Number(b.discount || 0), 0), 0);
+  const totalBilled = bills.reduce((s, b) => s + netBillAmount(b), 0);
   const totalPaid   = bills.reduce((s, b) => s + Number(b.amount_paid  || 0), 0);
-  const totalDue = bills.filter(b=>b.status!=="Cancelled").reduce((s,b) => s + Math.max(Number(b.amount || 0) - Number(b.discount || 0) - Number(b.amount_paid || 0), 0), 0);
+  const totalDue = bills.reduce((s, b) => s + billDue(b), 0);
 
   if (loading) return <DashboardLayout><div className="p-8 text-center text-muted-foreground">Loading...</div></DashboardLayout>;
   if (!patient) return <DashboardLayout><div className="p-8 text-center">Patient not found</div></DashboardLayout>;
@@ -294,25 +349,37 @@ export default function PatientProfile() {
                     <tr>
                       <th className="p-3 text-left">Invoice</th>
                       <th className="p-3 text-left">Services</th>
-                      <th className="p-3 text-left">Date</th>
-                      <th className="p-3 text-right">Amount</th>
+                      <th className="p-3 text-left">बिल की तारीख</th>
+                      <th className="p-3 text-right">बिल राशि</th>
                       <th className="p-3 text-right">Paid</th>
                       <th className="p-3 text-right">Due</th>
-                      <th className="p-3 text-center">Status</th><th className="p-3">भुगतान रसीद</th>
+                      <th className="p-3 text-center">Status</th>
+                      <th className="p-3 text-left">जमा की तारीख और रकम</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y">
                     {bills.map(b => {
                       const paid = Number(b.amount_paid || 0);
-                      const amt  = Number(b.amount || 0);
-                      const due  = Math.max(amt - Number(b.discount || 0) - paid, 0);
+                      const gross = Number(b.amount || 0);
+                      const discount = Number(b.discount || 0);
+                      const due = billDue(b);
+                      const invoiceAvailable = !["cancelled", "canceled", "void", "deleted"].includes(String(b.status).toLowerCase());
                       const services = String(b.service || "").split("|").map((s: string) => s.split(":")[0].trim()).filter(Boolean).join(", ");
                       return (
                         <tr key={b.id} className="hover:bg-muted/20">
-                          <td className="p-3 font-mono text-xs">{invoiceNumber(b.id)}</td>
+                          <td className="p-3">
+                            <span className="break-all font-mono text-xs">{displayBillNumber(b)}</span>
+                            {isAdmin && invoiceAvailable && <ProfileInvoiceActions billId={b.id} />}
+                          </td>
                           <td className="p-3 max-w-[160px] truncate text-xs text-muted-foreground">{services}</td>
-                          <td className="p-3 text-xs">{new Date(b.created_at).toLocaleDateString("en-IN")}</td>
-                          <td className="p-3 text-right font-medium">₹{amt.toLocaleString("en-IN")}<small className="block">छूट ₹{Number(b.discount || 0).toLocaleString("en-IN")}</small></td>
+                          <td className="p-3 text-xs">{new Date(b.created_at).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}</td>
+                          <td className="p-3 text-right font-medium">
+                            ₹{gross.toLocaleString("en-IN")}
+                            {discount > 0 && <small className="block whitespace-nowrap">
+                              छूट ₹{discount.toLocaleString("en-IN")}<br />
+                              छूट के बाद ₹{Math.max(gross - discount, 0).toLocaleString("en-IN")}
+                            </small>}
+                          </td>
                           <td className="p-3 text-right text-green-600">₹{paid.toLocaleString("en-IN")}</td>
                           <td className="p-3 text-right text-destructive">₹{due.toLocaleString("en-IN")}</td>
                           <td className="p-3 text-center">
@@ -321,18 +388,19 @@ export default function PatientProfile() {
                               b.status === "Partial" ? "bg-yellow-100 text-yellow-700" :
                                                        "bg-red-100 text-red-700"
                             }`}>{b.status}</span>
-                          </td><td className="p-3"><PaymentReceipts bill={{...b, patients:patient}} /></td>
+                          </td>
+                          <td className="p-3"><PaymentReceipts bill={{ ...b, patients: patient }} inline /></td>
                         </tr>
                       );
                     })}
                   </tbody>
                   <tfoot className="bg-muted/20 font-semibold border-t text-sm">
                     <tr>
-                      <td colSpan={3} className="p-3">Total</td>
+                      <td colSpan={3} className="p-3">कुल (छूट के बाद)</td>
                       <td className="p-3 text-right">₹{totalBilled.toLocaleString("en-IN")}</td>
                       <td className="p-3 text-right text-green-600">₹{totalPaid.toLocaleString("en-IN")}</td>
                       <td className="p-3 text-right text-destructive">₹{totalDue.toLocaleString("en-IN")}</td>
-                      <td></td>
+                      <td colSpan={2}></td>
                     </tr>
                   </tfoot>
                 </table>

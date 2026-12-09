@@ -1,6 +1,6 @@
 export type Receipt = { id: string; amount: number; paid_at: string; payment_mode: string; legacy?: boolean; source?: string; group_id?: string; reason?: string; corrects_receipt_id?: string };
 export function paymentHistory(bill: any): Receipt[] {
-  if (Array.isArray(bill.payment_history)) return bill.payment_history;
+  if (Array.isArray(bill.payment_history) && bill.payment_history.length) return bill.payment_history;
   const paid = Number(bill.amount_paid || 0);
   return paid ? [{ id: `legacy-${bill.id}`, amount: paid, paid_at: bill.created_at,
     payment_mode: bill.payment_mode || "Cash", legacy: true }] : [];

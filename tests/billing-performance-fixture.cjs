@@ -59,12 +59,26 @@ async function verifyBillingUI(){
  check(document.querySelector('tbody').textContent.includes('₹770'),'Bill list must refresh when bill data changes');
  check(window.fixture.rowListRenders>rowCount,'A real bill update must rebuild visible rows');
  const payments=[...dialog.querySelectorAll('input[placeholder="0"]')];check(payments.length===2,'Paid and discount fields');
- input(payments[0],'600');await wait();input(payments[1],'60');await wait();
+ input(payments[0],'600');await wait();input(payments[1],'661');await wait();
+ check(payments[1].max==='660'&&payments[1].getAttribute('aria-invalid')==='true','Discount above total must be marked immediately');
+ check(dialog.querySelector('[data-diagnostic-action="save-bill"]').disabled,'Invalid discount must disable New Bill save');
+ dialog.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await wait();
+ check(window.fixture.writes===0,'Invalid discount must not save when submitting the form directly');
+ input(payments[1],'660');await wait();
+ check(!dialog.querySelector('[data-diagnostic-action="save-bill"]').disabled,'Discount equal to total is allowed');
+ input(payments[1],'60');await wait();
  const performanceResult={bills:1501,renderedRows:document.querySelectorAll('tbody tr').length,exported:window.fixture.exported.length,backgroundRendersWhileTyping:0,catalogReadsWhileTyping:0};
  dialog.querySelector('form').requestSubmit();await wait();await wait();
  check(window.fixture.writes===1,'Save must commit exactly one synthetic bill');
  const payload=window.fixture.savedPayload;
  check(payload.patient_id==='p-1500'&&payload.amount===660&&payload.discount===60&&payload.amount_paid===600&&payload.status==='Paid','New Bill save must retain selected patient, total, discount, paid and status');
+ document.querySelector('[title="Edit Bill"]').click();await wait();
+ dialog=document.querySelector('[role="dialog"]');
+ const editDiscount=dialog.querySelector('#bill-discount');
+ input(editDiscount,String(Number(editDiscount.max)+1));await wait();
+ check(editDiscount.getAttribute('aria-invalid')==='true'&&dialog.querySelector('[data-diagnostic-action="update-bill"]').disabled,'Edit Bill must apply the same discount limit');
+ dialog.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await wait();
+ check(window.fixture.writes===1,'Invalid discount must not update the existing bill');
  return {...performanceResult,syntheticSaves:window.fixture.writes};
 }
 module.exports={buildFixture,verifyBillingUI};

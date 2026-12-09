@@ -479,7 +479,7 @@ function BillingContent() {
     setServices((prev) => prev.map((s, i) => (i === idx ? { ...s, [field]: safeValue } : s)));
   };
 
-  const totalAmount = services.filter(s => s.name.trim() && s.amount.trim()).reduce((sum, s) => sum + Number(s.amount), 0);
+  const totalAmount = Math.round(services.filter(s => s.name.trim() && s.amount.trim()).reduce((sum, s) => sum + Number(s.amount), 0) * 100) / 100;
   const xrayTotal = services
     .filter(s => s.name.trim() && s.amount.trim() && isXrayService(s.name))
     .reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
@@ -488,12 +488,17 @@ function BillingContent() {
     : doctors.find((d) => normId(d.id) === doctorChoice) || null;
   const doctorOptions = doctors.filter((d) => d.is_active || normId(d.id) === doctorChoice);
   const paidNum = parseFloat(amountPaid) || 0;
-  const discountNum = parseFloat(discountAmount) || 0;
+  const discountNum = Number(discountAmount);
+  const discountError = !Number.isFinite(discountNum) || discountNum < 0
+    ? "सही डिस्काउंट राशि भरें।"
+    : discountNum > totalAmount
+      ? `डिस्काउंट कुल बिल ₹${totalAmount.toLocaleString("en-IN")} से ज़्यादा है।`
+      : "";
   const dueAmount = Math.max(totalAmount - discountNum - paidNum, 0);
 
   const computeStatus = () => {
-    if (paidNum <= 0) return "Pending";
     if (paidNum >= (totalAmount - discountNum)) return "Paid";
+    if (paidNum <= 0) return "Pending";
     return "Partial";
   };
 
@@ -522,11 +527,12 @@ function BillingContent() {
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (discountError) return;
     if (services.some(s => (s.name.trim() || s.amount.trim()) && (!s.name.trim() || !s.amount.trim()))) {
       toast({ title: 'हर service का नाम और रकम भरें', variant: 'destructive' }); return;
     }
     const validServices = services.filter((s) => s.name.trim() && s.amount.trim());
-    if (validServices.some(s => !Number.isFinite(Number(s.amount)) || Number(s.amount) < 0) || paidNum < 0 || discountNum < 0 || discountNum > totalAmount) {
+    if (validServices.some(s => !Number.isFinite(Number(s.amount)) || Number(s.amount) < 0) || paidNum < 0) {
       toast({ title: 'रकम और discount जाँचें', variant: 'destructive' }); return;
     }
     if (!selectedPatient || validServices.length === 0) {
@@ -676,13 +682,13 @@ function BillingContent() {
   const [editReason, setEditReason] = useState("");
   const handleEditSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingBill) return;
+    if (!editingBill || discountError) return;
     if (!editReason.trim()) { toast({ title: "बिल बदलने का कारण लिखें", variant: "destructive" }); return; }
     if (services.some(s => (s.name.trim() || s.amount.trim()) && (!s.name.trim() || !s.amount.trim()))) {
       toast({ title: 'हर service का नाम और रकम भरें', variant: 'destructive' }); return;
     }
     const validServices = services.filter((s) => s.name.trim() && s.amount.trim());
-    if (validServices.some(s => !Number.isFinite(Number(s.amount)) || Number(s.amount) < 0) || paidNum < 0 || discountNum < 0 || discountNum > totalAmount) {
+    if (validServices.some(s => !Number.isFinite(Number(s.amount)) || Number(s.amount) < 0) || paidNum < 0) {
       toast({ title: 'रकम और discount जाँचें', variant: 'destructive' }); return;
     }
     if (validServices.length === 0) {
@@ -696,14 +702,13 @@ function BillingContent() {
     setIsSending(true);
     try {
       const serviceStr = validServices.map((s) => `${s.name}:${s.amount}`).join("|");
-      const newTotal = validServices.reduce((sum, s) => sum + (parseFloat(s.amount) || 0), 0);
       const status = computeStatus();
       await updateBill.mutateAsync({
         id: editingBill.id,
         expected_paid: Number(editingBill.amount_paid || 0),
         audit_reason: editReason.trim(),
         service: serviceStr,
-        amount: newTotal,
+        amount: totalAmount,
         status,
         amount_paid: paidNum,
         payment_mode: paymentMode || null,
@@ -722,7 +727,7 @@ function BillingContent() {
       const updatedBill = {
         ...editingBill,
         service: serviceStr,
-        amount: newTotal,
+        amount: totalAmount,
         status,
         amount_paid: paidNum,
         payment_mode: paymentMode,
@@ -743,7 +748,7 @@ function BillingContent() {
       } else if (mobile) {
         const msg = getWhatsAppBillMessage(
           patientName,
-          Math.max(newTotal - discountNum, 0),
+          Math.max(totalAmount - discountNum, 0),
           paidNum,
           invoiceNumber(editingBill.id),
           safeDate(editingBill.created_at),
@@ -1043,24 +1048,29 @@ function BillingContent() {
           />
         </div>
         <div className="space-y-1">
-          <Label className="text-xs">🎁 Discount (₹)</Label>
+          <Label htmlFor="bill-discount" className="text-xs">🎁 Discount (₹)</Label>
           <Input
+            id="bill-discount"
             type="number"
             placeholder="0"
             className="h-9 border-yellow-400 focus:ring-yellow-400"
             min="0" step="0.01"
+            max={Number.isFinite(totalAmount) ? Math.max(totalAmount, 0) : undefined}
+            aria-invalid={!!discountError}
+            aria-describedby={discountError ? "bill-discount-error" : undefined}
             value={discountAmount}
             onChange={(e) => setDiscountAmount(e.target.value)}
           />
+          {discountError && <p id="bill-discount-error" role="alert" className="text-xs text-destructive">{discountError}</p>}
         </div>
       </div>
-      <div className="flex justify-between text-sm"><span>छूट के बाद देय राशि</span><strong>₹{Math.max(totalAmount - discountNum, 0).toLocaleString()}</strong></div>
+      <div className="flex justify-between text-sm"><span>छूट के बाद देय राशि</span><strong>{discountError ? "—" : `₹${Math.max(totalAmount - discountNum, 0).toLocaleString("en-IN")}`}</strong></div>
       <div className="flex justify-between items-center p-2 rounded-lg border border-dashed">
         <span className="text-xs font-medium text-muted-foreground">Due Amount</span>
         <span
           className={cn("text-sm font-bold", dueAmount > 0 ? "text-destructive" : "text-success")}
         >
-          ₹{dueAmount.toLocaleString()}
+          {discountError ? "—" : `₹${dueAmount.toLocaleString("en-IN")}`}
         </span>
       </div>
     </div>
@@ -1305,7 +1315,7 @@ function BillingContent() {
                     type="submit"
                     data-diagnostic-action="save-bill"
                     className="w-full"
-                    disabled={addBill.isPending || isSending}
+                    disabled={addBill.isPending || isSending || !!discountError}
                   >
                     {isSending
                       ? "Saving..."
@@ -1423,7 +1433,7 @@ function BillingContent() {
               {renderDoctorSelect()}
               {renderServiceForm()}<div className="space-y-1"><Label htmlFor="bill-edit-reason">बिल बदलने का कारण *</Label><Input id="bill-edit-reason" value={editReason} onChange={e => setEditReason(e.target.value)} required placeholder="जैसे गलत रेट सुधारना" /></div>
               {renderPaymentSection()}
-              <Button data-diagnostic-action="update-bill" type="submit" className="w-full" disabled={updateBill.isPending || isSending}>
+              <Button data-diagnostic-action="update-bill" type="submit" className="w-full" disabled={updateBill.isPending || isSending || !!discountError}>
                 {isSending
                   ? "Saving & sending..."
                   : updateBill.isPending
