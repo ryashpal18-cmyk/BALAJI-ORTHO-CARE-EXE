@@ -333,6 +333,37 @@
     animation: clinic-hologram-fade 550ms ease-out both;
   }
 
+  .clinic-anatomy-controls {
+    position: absolute;
+    inset: auto 1.125rem 1.125rem;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    color: #e0f8ff;
+    font-size: .875rem;
+    font-weight: 600;
+    pointer-events: none;
+  }
+
+  .clinic-anatomy-controls :is(span, button) {
+    padding: .5rem .75rem;
+    border: 1px solid #51bdd2a3;
+    border-radius: .5rem;
+    background: #071c2aeb;
+  }
+
+  .clinic-anatomy-controls button {
+    display: inline-flex;
+    min-height: 40px;
+    align-items: center;
+    gap: .45rem;
+    pointer-events: auto;
+  }
+
+  .clinic-anatomy-controls button:hover { background: #12405a; }
+  .clinic-anatomy-controls button:focus-visible { outline: 2px solid #7deeff; outline-offset: 2px; }
+
   @keyframes clinic-hologram-fade {
     from { opacity: 0; }
     to { opacity: 1; }

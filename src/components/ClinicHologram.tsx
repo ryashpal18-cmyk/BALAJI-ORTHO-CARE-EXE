@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ArrowRight } from "lucide-react";
 import {
   BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, MeshBasicMaterial,
   PerspectiveCamera, Scene, ShaderMaterial, TorusGeometry, WebGLRenderer,
@@ -7,16 +8,27 @@ import {
 import kneeMesh from "@/assets/clinic-holograms/knee.mesh.b64?raw";
 import shoulderMesh from "@/assets/clinic-holograms/shoulder.mesh.b64?raw";
 import spineMesh from "@/assets/clinic-holograms/spine.mesh.b64?raw";
+import ankleMesh from "@/assets/clinic-holograms/ankle.mesh.b64?raw";
+import wristMesh from "@/assets/clinic-holograms/wrist.mesh.b64?raw";
+import hipMesh from "@/assets/clinic-holograms/hip.mesh.b64?raw";
 import kneePreview from "@/assets/clinic-holograms/knee.webp";
 import shoulderPreview from "@/assets/clinic-holograms/shoulder.webp";
 import spinePreview from "@/assets/clinic-holograms/spine.webp";
+import anklePreview from "@/assets/clinic-holograms/ankle.webp";
+import wristPreview from "@/assets/clinic-holograms/wrist.webp";
+import hipPreview from "@/assets/clinic-holograms/hip.webp";
 
 const MODEL_INTERVAL_MS = 10 * 60 * 1000;
 const models = [
   { name: "Knee", mesh: kneeMesh, preview: kneePreview, angle: .36, tilt: -.17, rim: 1.9, rings: [-.78, .63], fade: 1 },
   { name: "Shoulder", mesh: shoulderMesh, preview: shoulderPreview, angle: -.42, tilt: -.07, rim: 2.48, rings: [-1.08, .80], fade: 2 },
   { name: "Spine", mesh: spineMesh, preview: spinePreview, angle: .55, tilt: -.07, rim: 1.25, rings: [-1.26, .85], fade: 0 },
+  { name: "Ankle", mesh: ankleMesh, preview: anklePreview, angle: .90, tilt: -.09, rim: 1.64, rings: [-1.07, .52], fade: 0 },
+  { name: "Wrist", mesh: wristMesh, preview: wristPreview, angle: -.38, tilt: -.18, rim: 1.18, rings: [-.49, .64], fade: 0 },
+  { name: "Hip", mesh: hipMesh, preview: hipPreview, angle: .38, tilt: -.07, rim: 2.06, rings: [-.83, .85], fade: 0 },
 ];
+
+const nextModelIndex = (index: number) => (index + 1) % models.length;
 
 const vertexShader = `
 varying vec3 world, normalWorld, local;
@@ -95,9 +107,9 @@ export function ClinicHologram() {
   const model = models[modelIndex];
 
   useEffect(() => {
-    const timer = window.setInterval(() => setModelIndex(index => (index + 1) % models.length), MODEL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, []);
+    const timer = window.setTimeout(() => setModelIndex(nextModelIndex), MODEL_INTERVAL_MS);
+    return () => window.clearTimeout(timer);
+  }, [modelIndex]);
 
   useEffect(() => {
     const element = canvas.current;
@@ -241,21 +253,27 @@ export function ClinicHologram() {
   }, [model, modelIndex]);
 
   return (
-    <div
-      className="clinic-anatomy-panel"
-      ref={panel}
-      role="img"
-      aria-label={`${model.name} anatomy hologram`}
-      title="BodyParts3D, © The Database Center for Life Science · CC BY 4.0 · cropped, scaled and shaded"
-    >
-      <img className="clinic-anatomy-preview" src={model.preview} alt="" hidden={painted === modelIndex} />
-      <canvas
-        key={model.name}
-        className="clinic-anatomy-canvas"
-        ref={canvas}
-        aria-hidden="true"
-        data-ready={painted === modelIndex}
-      />
+    <div className="clinic-anatomy-panel" ref={panel}>
+      <div
+        role="img"
+        aria-label={`${model.name} anatomy hologram`}
+        title="BodyParts3D, © The Database Center for Life Science · CC BY 4.0 · cropped, scaled and shaded"
+      >
+        <img className="clinic-anatomy-preview" src={model.preview} alt="" hidden={painted === modelIndex} />
+        <canvas
+          key={model.name}
+          className="clinic-anatomy-canvas"
+          ref={canvas}
+          aria-hidden="true"
+          data-ready={painted === modelIndex}
+        />
+      </div>
+      <div className="clinic-anatomy-controls">
+        <span aria-live="polite">{model.name}</span>
+        <button type="button" onClick={() => setModelIndex(nextModelIndex)}>
+          Next <ArrowRight aria-hidden="true" size={16} />
+        </button>
+      </div>
     </div>
   );
 }

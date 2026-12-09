@@ -4,6 +4,8 @@ https://dbarchive.biosciencedbc.jp/en/bodyparts3d/lic.html
 https://creativecommons.org/licenses/by/4.0/
 
 Knee STL conversion: https://github.com/Kevin-Mattheus-Moerman/BodyParts3D
-Spine and shoulder OBJ mirror: https://github.com/olivercase/body_parts_3d_api
+Spine, shoulder, ankle, wrist and hip OBJ mirror:
+https://github.com/olivercase/body_parts_3d_api
+Ankle, wrist and hip source revision: fd527e6f4daf732fd814314d9257df5877b844bc.
 Mesh adaptations: cropped, repositioned, scaled, quantized and recolored
 for the Balaji Ortho Care dashboard. The preview images depict these meshes.
