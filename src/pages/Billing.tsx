@@ -8,6 +8,7 @@ import { cashTallyForPeriod } from "@/lib/collectionReport";
 import QRCode from "qrcode";
 import { invoiceNumber, displayBillNumber } from "@/lib/invoiceNumber";
 import { netBillAmount } from "@/lib/billAmounts";
+import type { DirectoryPatient } from "@/lib/patientDirectory";
 import { safeReportHtml, writeReportDocument, escapeHtml } from "@/lib/safeReportHtml";
 import { businessDate } from "@/lib/businessDate";
 import { DashboardLayout } from "@/components/DashboardLayout";
@@ -109,6 +110,10 @@ const billDate = (createdAt: string) => {
 interface ServiceItem {
   name: string;
   amount: string;
+}
+
+function billingPatientLabel(patient: DirectoryPatient) {
+  return `${patient.name} (${patient.mobile || "No mobile"})${patient.address ? ` • ${patient.address}` : ""}`;
 }
 
 function getWhatsAppBillMessage(
@@ -361,6 +366,7 @@ async function generateAndUploadPDF(bill: any): Promise<string | null> { return 
 
 function BillingContent() {
   const location = useLocation();
+  const registeredPatient = location.state?.registeredPatient as DirectoryPatient | undefined;
   const { data: bills, isLoading } = useBills();
   const { data: patients } = usePatients();
   const { data: reportPatients } = usePatients(true);
@@ -395,7 +401,7 @@ function BillingContent() {
   const [toDate, setToDate] = useState(toLocalDateInput(new Date()));
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const navPatientConsumedRef = useRef(false);
+  const navPatientConsumedRef = useRef<string>();
   const [draftError,setDraftError]=useState('');
   useEffect(()=>{
     if (!open || editingBill || availableDraft) return;
@@ -405,22 +411,18 @@ function BillingContent() {
   const restoreDraft=()=>{const d=availableDraft;if(!d)return;setSelectedPatient(d.selectedPatient||'');setPatientSearch(d.patientSearch||'');setServices(d.services);setAmountPaid(d.amountPaid||'');setDiscountAmount(d.discountAmount||'');setPaymentMode(d.paymentMode||'');setDoctorChoice(d.doctorChoice||DEFAULT_DOCTOR_VALUE);setAvailableDraft(null);setOpen(true);};
 
 
-  // OPD se "navigate('/billing', { state: { patientId, patientName } })" karke aate hain —
-  // Pehle patients list mein dhoondo; offline naye patient ka ID "local_xxx" hota hai
-  // aur cache refresh hone mein thodi der lag sakti hai — isliye match nahi mile to bhi
-  // navState ke patientId + patientName se seedha dialog khol do.
   useEffect(() => {
-    const navState = location.state as { patientId?: string; patientName?: string } | null;
-    if (!navState?.patientId || navPatientConsumedRef.current) return;
-
-    const match = patients?.find((p: any) => p.id === navState.patientId);
-
-    // Match mila ya nahi — dono case mein dialog kholo
-    setSelectedPatient(match?.id || navState.patientId);
-    setPatientSearch(match?.name || navState.patientName || "");
+    if (!registeredPatient?.id || navPatientConsumedRef.current === location.key) return;
+    navPatientConsumedRef.current = location.key;
+    setSelectedPatient(registeredPatient.id);
+    setPatientSearch("");
+    setServices([{ name: "", amount: "" }]);
+    setAmountPaid("");
+    setDiscountAmount("");
+    setPaymentMode("");
+    setDoctorChoice(DEFAULT_DOCTOR_VALUE);
     setOpen(true);
-    navPatientConsumedRef.current = true;
-  }, [location.state, patients]);
+  }, [location.key, registeredPatient]);
 
 
   const applyRangeMode = (mode: string) => {
@@ -454,21 +456,23 @@ function BillingContent() {
   
   // Sort patient data once; searching or typing amounts must not repeatedly sort.
   const sortedPatients = useMemo(() => {
-    const now = Date.now();
-    const timestamp = (p: any) => { const t = Date.parse(p.created_at || ''); return Number.isFinite(t) ? t : now; };
-    return [...(patients || [])].sort((a, b) => Number(!!b._pendingSync) - Number(!!a._pendingSync) || timestamp(b) - timestamp(a));
+    const timestamp = (p: any) => Date.parse(p.created_at || "") || 0;
+    return [...(patients || [])].sort((a, b) => timestamp(b) - timestamp(a));
   }, [patients]);
+  const selectedOption = useMemo(() => {
+    if (!selectedPatient) return undefined;
+    const id = normId(selectedPatient);
+    return sortedPatients.find(p => normId(p.id) === id) ??
+      (id === normId(registeredPatient?.id) ? registeredPatient : undefined);
+  }, [sortedPatients, selectedPatient, registeredPatient]);
   const filteredPatients = useMemo(() => {
     const q = patientSearch.toLowerCase(), digits = patientSearch.replace(/\D/g, '');
     return sortedPatients.filter(p => !patientSearch || p.name?.toLowerCase().includes(q) || (digits.length > 0 && p.mobile?.includes(digits)));
   }, [sortedPatients, patientSearch]);
   const patientOptions = useMemo(() => {
-    const visible = filteredPatients.slice(0, 50);
-    // Keep an OPD-selected / already-selected patient visible even outside this
-    // first page or while the user changes the search text.
-    const selected = sortedPatients.find(p => p.id === selectedPatient);
-    return selected && !visible.some(p => p.id === selected.id) ? [selected, ...visible] : visible;
-  }, [filteredPatients, sortedPatients, selectedPatient]);
+    if (!selectedOption) return filteredPatients.slice(0, 50);
+    return [selectedOption, ...filteredPatients.filter(p => normId(p.id) !== normId(selectedOption.id)).slice(0, 49)];
+  }, [filteredPatients, selectedOption]);
 
   const addServiceRow = () => setServices((prev) => [...prev, { name: "", amount: "" }]);
   const removeServiceRow = (idx: number) => setServices((prev) => prev.filter((_, i) => i !== idx));
@@ -535,7 +539,8 @@ function BillingContent() {
     if (validServices.some(s => !Number.isFinite(Number(s.amount)) || Number(s.amount) < 0) || paidNum < 0) {
       toast({ title: 'रकम और discount जाँचें', variant: 'destructive' }); return;
     }
-    if (!selectedPatient || validServices.length === 0) {
+    const patientId = selectedOption?.id || selectedPatient;
+    if (!patientId || validServices.length === 0) {
       toast({
         title: "Error",
         description: "Patient और कम से कम एक service ज़रूरी है",
@@ -550,7 +555,7 @@ function BillingContent() {
       const serviceStr = validServices.map((s) => `${s.name}:${s.amount}`).join("|");
       const status = computeStatus();
       const result = await addBill.mutateAsync({
-        patient_id: selectedPatient,
+        patient_id: patientId,
         service: serviceStr,
         amount: totalAmount,
         status,
@@ -580,18 +585,18 @@ function BillingContent() {
 
       // ── Auto OrthoPanel: bill mein plaster ho to fracture case auto-add ──
       const plasterService = validServices.find(s => ['cast', 'slab'].includes(billCareCategory(s.name)));
-      if (plasterService && selectedPatient) {
+      if (plasterService) {
         try {
           const { cacheGetAll } = await import("@/lib/offlineDb");
           const existingCases = await cacheGetAll("fracture_cases");
           const alreadyExists = existingCases.some(
-            (c: any) => c.patient_id === selectedPatient && c.plaster_status === "Active"
+            (c: any) => normId(c.patient_id) === normId(patientId) && c.plaster_status === "Active"
           );
           if (!alreadyExists) {
             const today = businessDate();
             const nextFollowup = businessDate(Date.now() + 7 * 24 * 60 * 60 * 1000);
             await addFractureCase.mutateAsync({
-              patient_id: selectedPatient,
+              patient_id: patientId,
               patient_type: "fracture",
               body_part: "Unknown",
               side: null,
@@ -1280,7 +1285,9 @@ function BillingContent() {
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
                           e.preventDefault();
-                          const top = filteredPatients?.[0];
+                          const top = patientSearch.trim()
+                            ? filteredPatients.find(p => p.id === selectedOption?.id) || filteredPatients[0]
+                            : patientOptions[0];
                           if (top) {
                             setSelectedPatient(top.id);
                             focusServiceName(0);
@@ -1289,17 +1296,17 @@ function BillingContent() {
                       }}
                       className="mb-2"
                     />
-                    <Select value={selectedPatient} onValueChange={setSelectedPatient}>
+                    <Select value={normId(selectedPatient)} onValueChange={setSelectedPatient}>
                       <SelectTrigger>
-                        <SelectValue placeholder="Select patient" />
+                        <SelectValue placeholder="Select patient">{selectedOption && billingPatientLabel(selectedOption)}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         {patientOptions.map((p) => (
-                          <SelectItem key={p.id} value={p.id}>
-                            {p.name} ({p.mobile || "No mobile"})
+                          <SelectItem key={p.id} value={normId(p.id)}>
+                            {billingPatientLabel(p)}
                           </SelectItem>
                         ))}
-                        {filteredPatients?.length === 0 && (
+                        {patientOptions.length === 0 && (
                           <div className="px-3 py-2 text-xs text-muted-foreground">
                             No patients found
                           </div>

@@ -192,11 +192,11 @@ export default function OPD() {
     const goToPrint = (e.nativeEvent as SubmitEvent | undefined)?.submitter?.getAttribute("data-print-patient") === "true";
     registering.current = true; ++mobileRequest.current;
     try {
-      let patientId = existingPatient?.id;
+      let savedPatient;
 
       if (existingPatient) {
         // Update existing patient details if changed (offline-safe)
-        await offlineUpdate("patients", existingPatient.id, {
+        savedPatient = await offlineUpdate("patients", existingPatient.id, {
             name: regForm.name,
             age: regForm.age ? parseInt(regForm.age) : null,
             gender: regForm.gender || null,
@@ -206,25 +206,25 @@ export default function OPD() {
         toast({ title: "✅ Patient Found", description: `${regForm.name} already registered — details updated` });
       } else {
         // Create new patient
-        const result = await addPatient.mutateAsync({
+        savedPatient = await addPatient.mutateAsync({
           name: regForm.name,
           mobile: regForm.mobile.replace(/\D/g, ""),
           age: regForm.age ? parseInt(regForm.age) : null,
           gender: regForm.gender || null,
           address: canonicalAddress || null,
         });
-        patientId = result.id;
-        toast({ title: "🆕 New Patient Registered", description: `${regForm.name} · ${result.registration_number || "नंबर उपलब्ध नहीं—प्रिंट स्क्रीन में जाँचें"}` });
+        toast({ title: "🆕 New Patient Registered", description: `${regForm.name} · ${savedPatient.registration_number || "नंबर उपलब्ध नहीं—प्रिंट स्क्रीन में जाँचें"}` });
       }
 
       // Print action opens the existing A4 patient-letterpad screen after the patient is saved.
       // A patient registration is independent of billing.
       if (goToPrint) {
         toast({ title: "मरीज सेव हो गया", description: "लेटरपैड प्रिंट स्क्रीन खुल रही है। मरीज का BAOR नंबर प्रिंट होगा।" });
-        navigate(`/prescription?patientId=${encodeURIComponent(String(patientId))}`);
+        navigate(`/prescription?patientId=${encodeURIComponent(savedPatient.id)}`);
       } else {
         toast({ title: "✅ Redirecting to Billing", description: "Patient saved — opening billing page..." });
-        setTimeout(() => navigate("/billing", { state: { patientId, patientName: regForm.name } }), 500);
+        const { id, name, mobile, address } = savedPatient;
+        navigate("/billing", { state: { registeredPatient: { id, name, mobile, address } } });
       }
 
       setRegForm({ name: "", mobile: "", age: "", gender: "", address: "" });

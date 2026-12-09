@@ -222,7 +222,8 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
                             <div>
                               <p style={{ fontSize: "13px", fontWeight: 600, color: "#1a2a4a" }}>{p.name}</p>
                               <p style={{ fontSize: "11px", color: "#8a9ab0" }}>
-                                {p.mobile || "No mobile"}{p.age ? ` • ${p.age} yrs` : ""}{p.gender ? ` • ${p.gender}` : ""}
+                                <span className="font-medium text-slate-700">{p.address?.trim() || "गाँव दर्ज नहीं"}</span>
+                                {" • "}{p.mobile || "No mobile"}{p.gender ? ` • ${p.gender}` : ""}
                               </p>
                             </div>
                             <span style={{ fontSize: "11px", color: "#1e57b0", fontWeight: 600 }}>View →</span>
