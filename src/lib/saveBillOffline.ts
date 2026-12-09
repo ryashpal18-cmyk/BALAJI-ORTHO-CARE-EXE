@@ -4,9 +4,12 @@ import { normalizeIndianMobile } from './mobile';
 import { isValidMobile } from './utils';
 import { invoiceNumber } from './invoiceNumber';
 import { runSync } from './offlineSync';
-import { buildBillSmsMessage } from './billSmsMessage';
+import { buildBillSmsMessage, hasPlasterRemovalProduct } from './billSmsMessage';
+import { businessDate } from './businessDate';
+import { isPlasterActive } from './plasterActive';
+import { normId } from './doctors';
 
-// Bill, payment history and its SMS outbox entry either all commit or all roll back.
+// The bill, its SMS and any plaster removals commit together on this PC.
 export async function saveBillOffline(input: any) {
   const patient = await cacheGetRow('patients', input.patient_id);
   if (!patient) throw new Error('Patient PC par nahi mila. Patient list dobara kholein.');
@@ -21,6 +24,33 @@ export async function saveBillOffline(input: any) {
     patients: { name: patient.name || '', mobile: patient.mobile || '', address: patient.address || '' }, _pendingSync: true,
   }, crypto.randomUUID(), created_at);
   const items: any[] = [{ mutation: { table: 'billing', op: 'insert', tempId: id, payload: bill }, row: bill }];
+  let removedPlasters = 0;
+  let plasterCheckUnavailable = false;
+  if (bill.status !== 'Cancelled' && hasPlasterRemovalProduct(bill.service)) {
+    const date = businessDate(created_at);
+    const cases = await cacheGetAll('fracture_cases').catch((error: Error) => {
+      if (!/Access denied for fracture_cases/i.test(error.message)) throw error;
+      plasterCheckUnavailable = true;
+      return [];
+    });
+    for (const item of cases) {
+      if (normId(item.patient_id) !== normId(patient.id) || !isPlasterActive(item, date)) continue;
+      const changes = {
+        plaster_status: 'Removed',
+        updated_at: created_at,
+        workflow_data: { ...item.workflow_data, removed_on: date },
+      };
+      items.push({
+        mutation: {
+          table: 'fracture_cases', op: 'update', rowId: item.id, payload: changes,
+          expectedBill: { patient_id: item.patient_id, plaster_status: 'Active', plaster_date: item.plaster_date ?? null },
+          ...(item.workflow_data ? { expectedWorkflow: item.workflow_data } : {}),
+        },
+        row: changes,
+      });
+      removedPlasters++;
+    }
+  }
   const smsQueued = patient.workflow_data?.sms !== false && isValidMobile(patient.mobile || '');
   if (smsQueued) {
     const messageId = crypto.randomUUID();
@@ -33,5 +63,5 @@ export async function saveBillOffline(input: any) {
   }
   const saved = await commitBatch(items);
   void runSync().catch(() => {});
-  return { ...saved[0], smsQueued };
+  return { ...saved[0], smsQueued, removedPlasters, plasterCheckUnavailable };
 }

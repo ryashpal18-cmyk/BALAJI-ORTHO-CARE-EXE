@@ -584,6 +584,11 @@ function BillingContent() {
       } as any);
 
       toast({ title: "✅ Bill Saved", description: result.smsQueued ? "Bill aur SMS queue PC par save ho gaye" : "Bill saved. Valid mobile nahi hai, isliye SMS queue nahi hua." });
+      if (result.removedPlasters) {
+        toast({ title: "प्लास्टर Removed", description: "मरीज का प्लास्टर Active List से हट गया है। केस हिस्ट्री में है।" });
+      } else if (result.plasterCheckUnavailable) {
+        toast({ title: "बिल सेव है", description: "इस लॉगिन में Ortho Panel की अनुमति नहीं है। प्लास्टर की स्थिति Ortho Panel में जाँचें।" });
+      }
 
       // Jo bhi items type kiye the, unhe catalog mein yaad kar lo
       try {
@@ -594,7 +599,7 @@ function BillingContent() {
 
       // ── Auto OrthoPanel: bill mein plaster ho to fracture case auto-add ──
       const plasterService = validServices.find(s => ['cast', 'slab'].includes(billCareCategory(s.name)));
-      if (plasterService) {
+      if (plasterService && !result.removedPlasters) {
         try {
           const { cacheGetAll } = await import("@/lib/offlineDb");
           const existingCases = await cacheGetAll("fracture_cases");

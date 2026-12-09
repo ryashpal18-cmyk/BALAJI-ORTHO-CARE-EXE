@@ -284,7 +284,7 @@ async function applyMutation(m: QueuedMutation): Promise<void> {
     delete updatePayload._localOnly;
     let request=supabase.from(table).update(updatePayload).eq("id", m.rowId);
     if(expectedPaid!==undefined)request=request.eq('amount_paid',expectedPaid);
-    if(expectedBill)for(const [k,v]of Object.entries(expectedBill)) request=v==null?request.is(k,null):request.eq(k,typeof v==='object'?JSON.stringify(v):v);
+    if(expectedBill)for(const [k,v]of Object.entries(stripLocalPrefixes(expectedBill))) request=v==null?request.is(k,null):request.eq(k,typeof v==='object'?JSON.stringify(v):v);
     if(expectedWorkflow!==undefined)request=request.eq('workflow_data',JSON.stringify(expectedWorkflow));
     let {data:serverRow,error}=await request.select().single();
     if(error && (expectedPaid!==undefined||expectedWorkflow!==undefined||expectedBill!==undefined)){

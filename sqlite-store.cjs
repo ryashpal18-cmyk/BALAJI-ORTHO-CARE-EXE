@@ -428,9 +428,11 @@ function commitMutation(mutation, row, idField = 'id') {
     if (mutation.op === 'update') {
       const existing = cacheGetRow(mutation.table, mutation.rowId);
       if (!existing) throw new Error('Record not available locally; refresh before editing');
-      if(mutation.expectedBill && Object.entries(mutation.expectedBill).some(([k,v])=>stable(existing[k]??null)!==stable(v)))throw Error('Bill changed; reopen before editing');
+      if(mutation.expectedBill && Object.entries(mutation.expectedBill).some(([k,v])=>stable(existing[k]??null)!==stable(v)))throw Error(mutation.table === 'fracture_cases' ? 'Plaster status changed; check the case and save the bill again' : 'Bill changed; reopen before editing');
       if(mutation.expectedWorkflow && JSON.stringify(existing.workflow_data||{})!==JSON.stringify(mutation.expectedWorkflow))throw Error('Record changed; reopen before editing');
       if (mutation.table === 'billing' && mutation.expectedPaid !== undefined && Number(existing.amount_paid || 0) !== mutation.expectedPaid) throw new Error('Payment changed; reopen bill before collecting');
+      if (mutation.table === 'fracture_cases' && mutation.expectedBill && existing.id !== mutation.rowId)
+        mutation = { ...mutation, rowId: existing.id };
       saved = { ...existing, ...row, [idField]: mutation.rowId, _pendingSync: true };
       if (mutation.table === 'billing' && Array.isArray(saved.payment_history)) {
         const prior = new Set((existing.payment_history || []).map(r => r.id));

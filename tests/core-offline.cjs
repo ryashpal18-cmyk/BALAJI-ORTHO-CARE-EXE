@@ -33,8 +33,11 @@ const offline=load('src/lib/offlineQuery.ts',['offlineInsert','offlineUpdate','o
 
 const {normalizeBill}=require('./audit-fixtures.cjs');
 const invoice=load('src/lib/invoiceNumber.ts',['invoiceNumber']);
-const sms=load('src/lib/billSmsMessage.ts',['buildBillSmsMessage']);
-const save=load('src/lib/saveBillOffline.ts',['saveBillOffline'],{...db,...payment,...invoice,...sms,normalizeBill,normalizeIndianMobile:x=>'91'+x,isValidMobile:x=>/^\d{10}$/.test(x),runSync:async()=>{}}).saveBillOffline;
+const sms=load('src/lib/billSmsMessage.ts',['buildBillSmsMessage','hasPlasterRemovalProduct']);
+const dates=load('src/lib/businessDate.ts',['businessDate']);
+const plaster=load('src/lib/plasterActive.ts',['isPlasterActive'],dates);
+const ids=load('src/lib/doctors.ts',['normId']);
+const save=load('src/lib/saveBillOffline.ts',['saveBillOffline'],{...db,...payment,...invoice,...sms,...dates,...plaster,...ids,normalizeBill,normalizeIndianMobile:x=>'91'+x,isValidMobile:x=>/^\d{10}$/.test(x),runSync:async()=>{}}).saveBillOffline;
 function expression(file,name) { const text=fs.readFileSync(root+'/'+file,'utf8'),ast=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let out;function walk(n){if(ts.isVariableDeclaration(n)&&n.name.getText(ast)===name)out=n.initializer;ts.forEachChild(n,walk)}walk(ast);return {node:out,ast}; }
 function evaluate(code,ctx){return vm.runInNewContext(ts.transpile('const result = '+code+';',{target:ts.ScriptTarget.ES2022})+'result',ctx)}
 (async()=>{
@@ -64,5 +67,32 @@ function evaluate(code,ctx){return vm.runInNewContext(ts.transpile('const result
  assert.equal(fullyPaid.payment_history.at(-1).amount,500);
  const notices=[];e=expression(file,'handleSendSMS');await evaluate(e.node.getText(e.ast),{setSendingId:()=>{},sendSMS:async()=>({ok:false,queued:false,error:'disk full'}),getDueMessage:()=>'',toast:x=>notices.push(x)})({...due[0],patients:patient});assert.equal(notices[0].title,'SMS bhejne me dikkat hui');console.log('PASS discounted due and full-payment amount; no false SMS success');
  e=expression('src/pages/Ortho.tsx','handleSave');let caseRow;const notices2=[];await evaluate(e.node.getText(e.ast),{name:'Test Patient',mobile:'+919123456780',bodySelection:{body_part:'Arm'},fractureType:'Test',selPt:null,savingCase:{current:false},cacheGetAll:async()=>[patient],addPatient:{mutateAsync:async()=>{throw Error('Duplicate patient')}},addCase:{mutateAsync:async r=>caseRow=r},age:'',cause:'',plasterType:'POP',plasterDate:'2026-10-08',followupDays:'7',nextFU:'2026-10-15',notes:'',toast:{success:x=>notices2.push(x),error:x=>{throw Error(x)}},sendSMS:async()=>({ok:true,queued:true}),tplReminder:()=>'',resetForm:()=>{},refetchCases:()=>{},refetchFollowups:()=>{}})();assert.equal(caseRow.patient_id,patient.id);console.log('PASS Ortho save reuses local patient without any network dependency');
+ const normal={...patient,id:'00000000-0000-4000-8000-000000000112'};
+ store.cacheUpsertRow('patients',normal,'id');
+ const plasterBill={...input,created_at:'2026-12-08T18:35:00Z',service:'X-Ray:600| cRaFt-BD :400'};
+ const active={id:'active',patient_id:patient.id.slice(6),plaster_status:'Active',plaster_date:'2026-12-01',workflow_data:{followup_note:'Keep me'}};
+ const other={...active,id:'other',patient_id:'00000000-0000-4000-8000-000000000113'};
+ const expired={...active,id:'expired',plaster_date:'2026-09-01'};
+ [active,other,expired].forEach(row=>store.cacheUpsertRow('fracture_cases',row,'id'));
+ assert.equal((await save({...plasterBill,patient_id:normal.id})).removedPlasters,0);
+ assert.equal(store.cacheGetRow('fracture_cases','active').plaster_status,'Active');
+ const beforeFailure=store.cacheGetAll('billing').length;
+ failQueueAt=queueWrites+3;
+ await assert.rejects(()=>save(plasterBill),/disk/);
+ assert.equal(store.cacheGetAll('billing').length,beforeFailure);
+ assert.equal(store.cacheGetRow('fracture_cases','active').plaster_status,'Active');
+ failQueueAt=0;
+ assert.equal((await save(plasterBill)).removedPlasters,1);
+ const removed=store.cacheGetRow('fracture_cases','active');
+ assert.equal(removed.plaster_status,'Removed');
+ assert.equal(removed.workflow_data.removed_on,'2026-12-09');
+ assert.equal(removed.workflow_data.followup_note,'Keep me');
+ assert.equal(store.cacheGetRow('fracture_cases','expired').plaster_status,'Active');
+ assert.equal(store.cacheGetRow('fracture_cases','other').plaster_status,'Active');
+ assert.equal((await save({...plasterBill,service:'Dicogel 30g:1000'})).removedPlasters,0);
+ store.cacheUpsertRow('fracture_cases',{...active,id:'new-cast'},'id');
+ assert.equal((await save({...plasterBill,service:'Dicogel 30g:1000'})).removedPlasters,1);
+ assert.equal(store.cacheGetRow('fracture_cases','new-cast').plaster_status,'Removed');
+ console.log('PASS both removal products, patient identity with a shared mobile, active date window, retained history and failed bill rollback');
  store.close();fs.rmSync(testDir,{recursive:true,force:true});
 })().catch(e=>{console.error(e);try{store.close()}catch{};fs.rmSync(testDir,{recursive:true,force:true});process.exitCode=1});

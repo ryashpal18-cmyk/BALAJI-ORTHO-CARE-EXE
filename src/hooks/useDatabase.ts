@@ -173,6 +173,10 @@ export function useAddBill() {
       qc.invalidateQueries({ queryKey: ["audit-logs"] });
       qc.invalidateQueries({ queryKey: ["report_payments"] });
       qc.invalidateQueries({ queryKey: ["analytics"] });
+      if (newBill.removedPlasters) {
+        qc.invalidateQueries({ queryKey: ["fracture_cases"] });
+        qc.invalidateQueries({ queryKey: ["followups_today"] });
+      }
     },
   });
 }
