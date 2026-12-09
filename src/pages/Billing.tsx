@@ -8,6 +8,7 @@ import { cashTallyForPeriod } from "@/lib/collectionReport";
 import QRCode from "qrcode";
 import { invoiceNumber, displayBillNumber } from "@/lib/invoiceNumber";
 import { netBillAmount } from "@/lib/billAmounts";
+import { finishBillingRegistration, pendingBillingRegistration } from "@/lib/billingRegistration";
 import type { DirectoryPatient } from "@/lib/patientDirectory";
 import { safeReportHtml, writeReportDocument, escapeHtml } from "@/lib/safeReportHtml";
 import { businessDate } from "@/lib/businessDate";
@@ -459,6 +460,14 @@ function BillingContent() {
     const timestamp = (p: any) => Date.parse(p.created_at || "") || 0;
     return [...(patients || [])].sort((a, b) => timestamp(b) - timestamp(a));
   }, [patients]);
+  useEffect(() => {
+    if (!open || selectedPatient || patientSearch) return;
+    const pendingId = pendingBillingRegistration();
+    if (!pendingId) return;
+    const patient = sortedPatients.find(p => normId(p.id) === pendingId);
+    if (patient) setSelectedPatient(patient.id);
+  }, [open, selectedPatient, patientSearch, sortedPatients]);
+
   const selectedOption = useMemo(() => {
     if (!selectedPatient) return undefined;
     const id = normId(selectedPatient);
@@ -622,6 +631,7 @@ function BillingContent() {
       // ✅ FIX: PDF auto-generate nahi karo — white screen aati thi
       // PDF sirf tab generate hogi jab user manually PDF/WhatsApp button dabaye
 
+      finishBillingRegistration(patientId);
       setSelectedPatient("");
       clearBillDraft();
       setServices([{ name: "", amount: "" }]);
@@ -1296,9 +1306,9 @@ function BillingContent() {
                       }}
                       className="mb-2"
                     />
-                    <Select value={normId(selectedPatient)} onValueChange={setSelectedPatient}>
+                    <Select value={normId(selectedPatient)} onValueChange={value => { if (value) setSelectedPatient(value); }}>
                       <SelectTrigger>
-                        <SelectValue placeholder="Select patient">{selectedOption && billingPatientLabel(selectedOption)}</SelectValue>
+                        <SelectValue placeholder="Select patient">{selectedOption ? billingPatientLabel(selectedOption) : "Select patient"}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         {patientOptions.map((p) => (

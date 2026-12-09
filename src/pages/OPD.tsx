@@ -1,3 +1,4 @@
+import { rememberBillingRegistration } from "@/lib/billingRegistration";
 import { VillagePicker } from '@/components/VillagePicker';
 import { useVillageCatalog } from '@/lib/useVillageCatalog';
 import { resolveVillage } from '@/lib/villageNames';
@@ -213,6 +214,7 @@ export default function OPD() {
           gender: regForm.gender || null,
           address: canonicalAddress || null,
         });
+        rememberBillingRegistration(savedPatient.id);
         toast({ title: "🆕 New Patient Registered", description: `${regForm.name} · ${savedPatient.registration_number || "नंबर उपलब्ध नहीं—प्रिंट स्क्रीन में जाँचें"}` });
       }
 

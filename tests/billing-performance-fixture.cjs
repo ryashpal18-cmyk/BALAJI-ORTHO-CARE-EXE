@@ -18,7 +18,7 @@ async function buildFixture(root){
   'html2pdf.js':`export default ()=>{};`,
   'xlsx':`export const utils={json_to_sheet:rows=>{window.fixture.exported=rows;return{}},book_new:()=>({}),book_append_sheet(){}};export const writeFile=()=>{};`,
  };
- const bundle=await esbuild.build({absWorkingDir:root,stdin:{resolveDir:root,loader:'tsx',contents:`import React from 'react';import{createRoot}from'react-dom/client';import{MemoryRouter,useNavigate}from'react-router-dom';import Billing from './src/pages/Billing';import{businessDate}from'./src/lib/businessDate';const time=new Date(businessDate()+'T12:00:00+05:30');const patients=Array.from({length:1501},(_,i)=>({id:'p-'+i,name:'Synthetic Patient '+i,mobile:String(9000000000+i),created_at:new Date(time.getTime()-i*1000).toISOString()}));const bills=patients.map((p,i)=>({id:'bill-'+i,patient_id:p.id,patients:p,created_at:p.created_at,service:'Test:660',amount:660,discount:60,amount_paid:600,status:'Paid'}));const listeners=new Set();window.fixture={patients,bills,writes:0,exported:[],tallies:0,layoutRenders:0,rowListRenders:0,catalogReads:0,subscribe:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},updateBills:rows=>{window.fixture.bills=rows;listeners.forEach(fn=>fn())}};localStorage.setItem('bocc_service_catalog',JSON.stringify(Array.from({length:49},(_,i)=>({id:'service-'+i,name:'Saved service '+i,rate:300+i}))));function App(){const navigate=useNavigate();window.fixture.openRegisteredBill=patient=>navigate('/billing',{state:{registeredPatient:patient}});return <Billing/>;}createRoot(document.getElementById('root')).render(<MemoryRouter><App/></MemoryRouter>);`},bundle:true,write:false,loader:{'.jpg':'dataurl','.png':'dataurl'},jsx:'automatic',plugins:[{name:'synthetic-billing',setup(build){
+ const bundle=await esbuild.build({absWorkingDir:root,stdin:{resolveDir:root,loader:'tsx',contents:`import React from 'react';import{createRoot}from'react-dom/client';import{MemoryRouter,useNavigate}from'react-router-dom';import Billing from './src/pages/Billing';import{rememberBillingRegistration}from './src/lib/billingRegistration';import{businessDate}from'./src/lib/businessDate';const time=new Date(businessDate()+'T12:00:00+05:30');const patients=Array.from({length:1501},(_,i)=>({id:'p-'+i,name:'Synthetic Patient '+i,mobile:String(9000000000+i),created_at:new Date(time.getTime()-i*1000).toISOString()}));const bills=patients.map((p,i)=>({id:'bill-'+i,patient_id:p.id,patients:p,created_at:p.created_at,service:'Test:660',amount:660,discount:60,amount_paid:600,status:'Paid'}));const listeners=new Set();window.fixture={patients,bills,writes:0,exported:[],tallies:0,layoutRenders:0,rowListRenders:0,catalogReads:0,subscribe:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},updateBills:rows=>{window.fixture.bills=rows;listeners.forEach(fn=>fn())}};localStorage.setItem('bocc_service_catalog',JSON.stringify(Array.from({length:49},(_,i)=>({id:'service-'+i,name:'Saved service '+i,rate:300+i}))));function App(){const navigate=useNavigate();window.fixture.openRegisteredBill=patient=>{rememberBillingRegistration(patient.id);navigate('/billing',{state:{registeredPatient:patient}})};window.fixture.openBilling=()=>navigate('/billing');return <Billing/>;}createRoot(document.getElementById('root')).render(<MemoryRouter><App/></MemoryRouter>);`},bundle:true,write:false,loader:{'.jpg':'dataurl','.png':'dataurl'},jsx:'automatic',plugins:[{name:'synthetic-billing',setup(build){
  build.onResolve({filter:/^(@\/|qrcode$|xlsx$|html2pdf\.js$)/},a=>{
   if(stubs[a.path])return{path:a.path,namespace:'fixture'};
   const p=path.join(root,'src',a.path.slice(2));return{path:[p,p+'.ts',p+'.tsx'].find(f=>fs.existsSync(f)&&fs.statSync(f).isFile())};
@@ -92,10 +92,22 @@ async function verifyBillingUI(){
  window.fixture.patients=[...window.fixture.patients,{...registered,id:'new-patient',address:'Synced Village'}];
  window.fixture.updateBills(window.fixture.bills);await wait();
  check(dialog.querySelector('[role="combobox"]').textContent.includes('Synced Village'),'The selection must survive the ID change after sync');
+ button('Close').click();await wait();
+ check(!document.querySelector('[role="dialog"]'),'The registered bill dialog must close before reopening');
+ window.fixture.openBilling();await wait();
+ button('New Bill').click();await wait();
+ dialog=document.querySelector('[role="dialog"]');
+ check(dialog,'New Bill must reopen without registration navigation state');
+ check(dialog.querySelector('[role="combobox"]').textContent.includes('Synced Village'),'Manually reopening New Bill without navigation state must show the saved registration');
+ dialog.querySelector('[role="combobox"]').click();await wait();
+ check(document.querySelector('[role="option"]').textContent.includes('Synced Village'),'The recent registration stays first when the form is reopened');
+ document.querySelector('[role="option"]').click();await wait();
  input(document.querySelector('[aria-label="Service 1 name"]'),'Synthetic service');await wait();
  input(document.querySelector('[aria-label="Service 1 rate"]'),'100');await wait();
  dialog.querySelector('form').requestSubmit();await wait();
  check(window.fixture.writes===priorSaves+1&&window.fixture.savedPayload.patient_id==='new-patient','The bill must be saved against the registered patient, using its current ID');
+ button('New Bill').click();await wait();
+ check(document.querySelector('[role="dialog"] [role="combobox"]').textContent.includes('Select patient'),'The following unrelated bill must not reuse the already billed registration');
  return {...performanceResult,syntheticSaves:window.fixture.writes};
 }
 module.exports={buildFixture,verifyBillingUI};
