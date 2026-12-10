@@ -79,10 +79,13 @@ export function usePatients(includeArchived = false) {
 export function useUpdateBill() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async (bill: { id: string; expected_paid: number; amount: number; amount_paid: number; status: string; service?: string; payment_mode?: string; audit_reason?: string; discount?: number | null; doctor_id?: string | null; doctor_name?: string | null; doctor_commission_percent?: number | null }) => {
+    mutationFn: async (bill: { id: string; expected_paid: number; amount: number; amount_paid: number; status: string; service?: string; service_items?: { name: string; quantity: number; rate: number }[]; payment_mode?: string; audit_reason?: string; discount?: number | null; doctor_id?: string | null; doctor_name?: string | null; doctor_commission_percent?: number | null }) => {
       if (!Number.isFinite(bill.expected_paid)) throw new Error("बिल दोबारा खोलकर भुगतान जाँचें।");
       const updateData: any = { _expectedPaid: bill.expected_paid, _auditReason: bill.audit_reason, amount: bill.amount, amount_paid: bill.amount_paid, status: bill.status };
-      if (bill.service !== undefined) updateData.service = bill.service;
+      if (bill.service !== undefined) {
+        updateData.service = bill.service;
+        updateData._workflowPatch = { service_items: bill.service_items ?? null };
+      }
       if (bill.payment_mode !== undefined) updateData.payment_mode = bill.payment_mode;
       // Doctor sirf tab bheja jaata hai jab edit mein badla ho (purane flow par koi asar nahi).
       if (bill.doctor_id !== undefined) updateData.doctor_id = bill.doctor_id;

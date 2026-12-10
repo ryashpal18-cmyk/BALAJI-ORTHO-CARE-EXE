@@ -1,3 +1,4 @@
+import { pendingCaseFollowup } from "@/lib/plasterActive";
 import { businessDate } from "@/lib/businessDate";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -648,9 +649,9 @@ export function OrthoPanel() {
     const tm = tomorrowStr();
     const activePlaster = (cases || []).filter((c: any) => isPlasterActive(c, t)).length;
     const list = followups || [];
-    const todayFu = list.filter((c: any) => c.next_followup_date === t);
-    const tomorrowFu = list.filter((c: any) => c.next_followup_date === tm);
-    const missedFu = list.filter((c: any) => c.next_followup_date && c.next_followup_date < t && isPlasterActive(c, t));
+    const todayFu = list.filter((c: any) => c.next_followup_date === t && pendingCaseFollowup(c, t));
+    const tomorrowFu = list.filter((c: any) => c.next_followup_date === tm && pendingCaseFollowup(c, t));
+    const missedFu = list.filter((c: any) => c.next_followup_date && c.next_followup_date < t && pendingCaseFollowup(c, t));
     return { activePlaster, todayFu, missedFu, tomorrowFu };
   }, [cases, followups]);
 
@@ -692,7 +693,7 @@ export function OrthoPanel() {
       const d = new Date();
       d.setDate(d.getDate() + i);
       const ds = businessDate(d);
-      const items = (followups || []).filter((c: any) => c.next_followup_date === ds);
+      const items = (followups || []).filter((c: any) => c.next_followup_date === ds && pendingCaseFollowup(c));
       days.push({ date: ds, count: items.length, items });
     }
     return days;
@@ -962,6 +963,7 @@ export function OrthoPanel() {
 }
 
 function FuList({ title, items, tone, icon }: { title: string; items: any[]; tone: "info" | "destructive" | "muted"; icon?: React.ReactNode }) {
+  const navigate = useNavigate();
   if (!items.length) return null;
   const toneCls = tone === "info" ? "text-info" : tone === "destructive" ? "text-destructive" : "text-muted-foreground";
   return (
@@ -971,10 +973,10 @@ function FuList({ title, items, tone, icon }: { title: string; items: any[]; ton
       </p>
       <div className="space-y-1">
         {items.slice(0, 4).map((c: any) => (
-          <div key={c.id} className="flex items-center justify-between text-sm py-1 px-2 rounded bg-muted/50">
-            <span className="font-medium">{c.patients?.name}</span>
-            <span className="text-xs text-muted-foreground">{c.side} {c.body_part}</span>
-          </div>
+          <button type="button" key={c.id} onClick={() => navigate("/ortho?case=" + encodeURIComponent(c.id))} className="flex w-full items-center justify-between text-left text-sm py-1 px-2 rounded bg-muted/50 hover:bg-muted">
+            <span className="font-medium">{c.patients?.name}{c.patients?.address && " · " + c.patients.address}</span>
+            <span className="text-xs text-muted-foreground">{c.next_followup_date} · {c.side} {c.body_part}</span>
+          </button>
         ))}
       </div>
     </div>

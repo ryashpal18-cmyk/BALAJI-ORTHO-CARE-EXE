@@ -1,5 +1,5 @@
 import { filterPatients } from '@/lib/patientDirectory';
-import { isPlasterActive } from "@/lib/plasterActive";
+import { pendingCaseFollowup } from "@/lib/plasterActive";
 import { businessDate } from "@/lib/businessDate";
 import { useState, useEffect, useRef } from "react";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
@@ -43,9 +43,9 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
 
   const { data: followups } = useFollowupsAround();
   const t        = todayStr();
-  const todayFu  = (followups || []).filter((c: any) => c.next_followup_date === t);
+  const todayFu  = (followups || []).filter((c: any) => c.next_followup_date === t && pendingCaseFollowup(c, t));
   const missedFu = (followups || []).filter(
-    (c: any) => c.next_followup_date && c.next_followup_date < t && isPlasterActive(c, t),
+    (c: any) => c.next_followup_date && c.next_followup_date < t && pendingCaseFollowup(c, t),
   );
   const notifCount = todayFu.length + missedFu.length;
 
@@ -319,11 +319,11 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
                               आज ({todayFu.length})
                             </p>
                             {todayFu.map((c: any) => (
-                              <button key={c.id} onClick={() => navigate("/ortho")}
+                              <button key={c.id} onClick={() => navigate("/ortho?case=" + encodeURIComponent(c.id))}
                                 style={{ width: "100%", textAlign: "left", padding: "8px", borderRadius: "8px", background: "transparent", border: "none", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                                 <div>
                                   <p style={{ fontSize: "13px", fontWeight: 600 }}>{c.patients?.name}</p>
-                                  <p style={{ fontSize: "11px", color: "#8a9ab0" }}>{c.side} {c.body_part} · {c.plaster_type}</p>
+                                  <p style={{ fontSize: "11px", color: "#8a9ab0" }}>{c.patients?.address || "गाँव दर्ज नहीं"} · {c.next_followup_date} · {c.side} {c.body_part}</p>
                                 </div>
                                 <Badge variant="outline" style={{ fontSize: "10px" }}>{c.plaster_status}</Badge>
                               </button>
@@ -336,11 +336,11 @@ export function DashboardLayout({ children }: DashboardLayoutProps) {
                               Missed ({missedFu.length})
                             </p>
                             {missedFu.map((c: any) => (
-                              <button key={c.id} onClick={() => navigate("/ortho")}
+                              <button key={c.id} onClick={() => navigate("/ortho?case=" + encodeURIComponent(c.id))}
                                 style={{ width: "100%", textAlign: "left", padding: "8px", borderRadius: "8px", background: "transparent", border: "none", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                                 <div>
                                   <p style={{ fontSize: "13px", fontWeight: 600 }}>{c.patients?.name}</p>
-                                  <p style={{ fontSize: "11px", color: "#8a9ab0" }}>{c.next_followup_date} · {c.body_part}</p>
+                                  <p style={{ fontSize: "11px", color: "#8a9ab0" }}>{c.patients?.address || "गाँव दर्ज नहीं"} · {c.next_followup_date} · {c.body_part}</p>
                                 </div>
                                 <Badge variant="destructive" style={{ fontSize: "10px" }}>Missed</Badge>
                               </button>

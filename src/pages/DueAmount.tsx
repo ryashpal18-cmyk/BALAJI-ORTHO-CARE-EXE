@@ -1,7 +1,6 @@
 import { DueCollectionHistory } from "@/components/DueCollectionHistory";
 import { DuePromise } from '@/components/DuePromise';
-import { offlineUpdate } from '@/lib/offlineQuery';
-import { dueAge } from '@/lib/reportMetrics';
+import { canonicalId, dueAge } from '@/lib/reportMetrics';
 import { PatientStatement } from '@/components/PatientStatement';
 import { CollectPayment } from "@/components/CollectPayment";
 import { PaymentReceipts } from "@/components/PaymentReceipts";
@@ -19,7 +18,10 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useBills } from "@/hooks/useDatabase";
 import { toast } from "@/hooks/use-toast";
-import { sendSMS } from "@/services/smsService";
+import { getDueMessage, queueDueReminder } from "@/lib/dueReminder";
+import { useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { displayBillNumber } from "@/lib/invoiceNumber";
 
 // ── WhatsApp helper (mobile-friendly — wa.me khol deta hai, Electron me bhi chalta hai) ──
 function openWhatsAppDue(mobile: string, message: string) {
@@ -35,15 +37,15 @@ function openWhatsAppDue(mobile: string, message: string) {
   }
 }
 
-function getDueMessage(patientName: string, total: number, paid: number, due: number) {
-  return `नमस्ते ${patientName} जी 🙏\n\nBalaji Ortho Care Center की ओर से सूचना।\n\n💰 कुल राशि: ₹${total}\n✅ जमा: ₹${paid}\n❗ बकाया राशि: ₹${due}\n\nकृपया ₹${due} जल्द जमा करवाएं।\n\n📞 +91 8005707783\nधन्यवाद 🙏`;
-}
-
 export default function DueAmount() {
   const { data: bills = [], isLoading } = useBills();
+  const qc = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const patientId = canonicalId(params.get("patient"));
   const [age,setAge]=useState("all"),[oldest,setOldest]=useState(false);
 
   const [search, setSearch] = useState("");
+  const [showByDate, setShowByDate] = useState(false);
   const [payTarget, setPayTarget] = useState<any>(null);
   const [sendingId, setSendingId] = useState<string | null>(null);
 
@@ -60,10 +62,10 @@ export default function DueAmount() {
       .sort((a: any, b: any) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }, [bills]);
 
-  const filtered = dueBills.filter((b:any)=>{const days=dueAge(b,businessDate());return age==="all" || days!==null && (age==="0"?days<=7:age==="1"?days>=8&&days<=30:age==="2"?days>=31&&days<=90:days>90);}).filter((b: any) => {
+  const filtered = dueBills.filter(bill => !patientId || (canonicalId(bill.patient_id) || bill.id) === patientId).filter((b:any)=>{const days=dueAge(b,businessDate());return age==="all" || days!==null && (age==="0"?days<=7:age==="1"?days>=8&&days<=30:age==="2"?days>=31&&days<=90:days>90);}).filter((b: any) => {
     const name = b.patients?.name?.toLowerCase() || "";
     const mobile = b.patients?.mobile || "";
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
     const digits = search.replace(/\D/g, "");
     return name.includes(q) || (digits.length > 0 && mobile.replace(/\D/g, "").includes(digits));
   });
@@ -79,32 +81,33 @@ export default function DueAmount() {
     return Array.from(map.entries()).sort((a, b) => (a[0] < b[0] ? 1 : -1) * (oldest?-1:1));
   }, [filtered,oldest]);
 
-  const totalDue = filtered.reduce((sum: number, b: any) => sum + b._due, 0);
+  const patientGroups = new Map<string, typeof filtered>();
+  for (const bill of filtered) {
+    const key = canonicalId(bill.patient_id) || bill.id;
+    const group = patientGroups.get(key);
+    if (group) group.push(bill);
+    else patientGroups.set(key, [bill]);
+  }
+  const amountDue = (rows: typeof filtered) => rows.reduce((sum, bill) => sum + Math.round(bill._due * 100), 0) / 100;
+  const totalDue = amountDue(filtered);
 
   const formatDate = (d: string) => {
     if (!d || d === "Unknown") return "Date N/A";
     try {
-      return new Date(d).toLocaleDateString("hi-IN", { day: "numeric", month: "long", year: "numeric" });
+      return new Date(d).toLocaleDateString("hi-IN", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
     } catch {
       return d;
     }
   };
 
   const handleSendSMS = async (bill: any) => {
-    const mobile = bill.patients?.mobile;
-    if (!mobile) {
-      toast({ title: "Mobile number nahi hai", variant: "destructive" });
-      return;
-    }
     setSendingId(bill.id + "_sms");
-    const msg = getDueMessage(bill.patients?.name || "Patient", bill._total, bill._paid, bill._due);
     try {
-      const result = await sendSMS(mobile, msg, bill.patients?.name || "", "due_reminder");
-      if (!result.ok) throw new Error(result.error || "SMS queue save failed");
-      await offlineUpdate('billing',bill.id,{_workflowPatch:{last_reminder:new Date().toISOString()},_auditReason:'Due SMS queued'});
-      toast({ title: result.queued ? "SMS PC par queue mein saved — net par bheja jayega" : "SMS gateway ne accept kiya" });
-    } catch {
-      toast({ title: "SMS bhejne me dikkat hui", variant: "destructive" });
+      const result = await queueDueReminder(bill.id);
+      toast({ title: result === "already-queued" ? "यह Reminder पहले से कतार में है।" : "Reminder SMS कतार में सेव है।" });
+      void qc.invalidateQueries({ queryKey: ["billing"] });
+    } catch (error) {
+      toast({ title: "Reminder कतार में नहीं जुड़ा", description: error instanceof Error ? error.message : undefined, variant: "destructive" });
     } finally {
       setSendingId(null);
     }
@@ -156,8 +159,13 @@ export default function DueAmount() {
           <TabsContent value="pending" className="space-y-5">
             <Card className="w-fit px-4 py-2">
               <div className="text-xs text-muted-foreground">Total Due</div>
-              <div className="text-xl font-bold text-destructive">₹{totalDue.toLocaleString()}</div>
+              <div className="text-xl font-bold text-destructive">₹{totalDue.toLocaleString("en-IN")}</div>
+              <div className="text-xs text-muted-foreground">{patientGroups.size} मरीज · {filtered.length} बिल</div>
             </Card>
+            {patientId && <div className="flex flex-wrap items-center gap-2 text-sm">
+              <strong>{bills.find(bill => (canonicalId(bill.patient_id) || bill.id) === patientId)?.patients?.name || "चुना हुआ मरीज"}</strong>
+              <Button variant="outline" size="sm" onClick={() => setParams({})}>सभी मरीज देखें</Button>
+            </div>}
             <div className="relative max-w-sm">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
@@ -169,22 +177,45 @@ export default function DueAmount() {
             </div>
 
             <div className="flex gap-3"><select aria-label="बकाया की उम्र" value={age} onChange={e=>setAge(e.target.value)} className="rounded border p-2 bg-background"><option value="all">सभी बकाया</option><option value="0">0–7 दिन</option><option value="1">8–30 दिन</option><option value="2">31–90 दिन</option><option value="3">90 दिन से पुराने</option></select><Button variant="outline" onClick={()=>setOldest(!oldest)}>{oldest?'पुराने पहले':'नए पहले'}</Button></div>
+            {!patientId && <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant={showByDate ? "outline" : "default"} onClick={() => setShowByDate(false)}>मरीज के हिसाब से</Button>
+              <Button size="sm" variant={showByDate ? "default" : "outline"} onClick={() => setShowByDate(true)}>तारीख के हिसाब से</Button>
+            </div>}
             {isLoading && <p className="text-sm text-muted-foreground">Loading...</p>}
 
             {!isLoading && grouped.length === 0 && (
               <Card>
                 <CardContent className="py-10 text-center text-muted-foreground">
-                  🎉 Koi due baaki nahi hai!
+                  {search.trim() || age !== "all" || patientId
+                    ? <><p>इस फ़िल्टर में कोई बकाया बिल नहीं मिला।</p><Button variant="outline" onClick={() => { setSearch(""); setAge("all"); setParams({}); }}>फ़िल्टर हटाएँ</Button></>
+                    : "कोई बकाया बिल बाकी नहीं है।"}
                 </CardContent>
               </Card>
             )}
 
-            {grouped.map(([dateKey, billsOnDate]) => (
+            {!patientId && !showByDate && [...patientGroups.entries()]
+              .sort(([, a], [, b]) => oldest ? String(a.at(-1)?.created_at || "").localeCompare(String(b.at(-1)?.created_at || "")) : String(b[0].created_at || "").localeCompare(String(a[0].created_at || "")))
+              .map(([id, rows]) => (
+                <Card key={id}>
+                  <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
+                    <div>
+                      <div className="font-semibold">{rows[0].patients?.name || "मरीज"}</div>
+                      <div className="text-xs text-muted-foreground">{[rows[0].patients?.address, rows[0].patients?.mobile].filter(Boolean).join(" · ")}</div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="outline">{rows.length} बिल</Badge>
+                      <Badge variant="destructive">₹{amountDue(rows).toLocaleString("en-IN")} बाकी</Badge>
+                      <Button size="sm" variant="outline" onClick={() => { setAge("all"); setSearch(""); setParams({ patient: id }); }}>View Billing</Button>
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            {(patientId || showByDate) && grouped.map(([dateKey, billsOnDate]) => (
               <div key={dateKey} className="space-y-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-muted-foreground sticky top-0 bg-background/95 backdrop-blur py-1">
                   <CalendarDays className="h-4 w-4" />
                   {formatDate(dateKey)}
-                  <Badge variant="outline" className="ml-1">{billsOnDate.length} patient</Badge>
+                  <Badge variant="outline" className="ml-1">{billsOnDate.length} बिल</Badge>
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -195,7 +226,7 @@ export default function DueAmount() {
                           <div>
                             <div className="font-semibold">{bill.patients?.name || "Unknown"}</div>
                             <div className="text-xs text-muted-foreground">
-                              {bill.patients?.mobile || "No mobile"}
+                              {bill.patients?.mobile || "No mobile"} · {displayBillNumber(bill)}
                             </div>
                           </div>
                           <Badge variant="destructive">₹{bill._due.toLocaleString()} due</Badge>
@@ -203,8 +234,9 @@ export default function DueAmount() {
 
                         <div className="grid grid-cols-2 gap-2 text-xs">
                           <div>
-                            <span className="text-muted-foreground">Total: </span>
-                            <span className="font-medium">₹{bill._total.toLocaleString()}</span>
+                            <span className="text-muted-foreground">बिल राशि: </span>
+                            <span className="font-medium">₹{Number(bill.amount).toLocaleString("en-IN")}</span>
+                            {!!bill.discount && <span className="block text-muted-foreground">छूट ₹{Number(bill.discount).toLocaleString("en-IN")}</span>}
                           </div>
                           <div>
                             <span className="text-muted-foreground">Paid: </span>

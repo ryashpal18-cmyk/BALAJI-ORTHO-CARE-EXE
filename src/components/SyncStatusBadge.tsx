@@ -7,6 +7,7 @@ import { onSyncStatus, runSync } from "@/lib/offlineSync";
 export function SyncStatusBadge() {
   const [open, setOpen] = useState(false), [online, setOnline] = useState(navigator.onLine);
   const [rows, setRows] = useState<QueuedMutation[]>([]), [syncing, setSyncing] = useState(false);
+  const [errorsOnly, setErrorsOnly] = useState(false);
   const [error, setError] = useState(""), [last, setLast] = useState<string | null>(null);
   const refresh = async () => {
     try { const [queue, stamp] = await Promise.all([queueGetAll(), metaGet("last-cloud-sync-at")]); setRows(queue); setLast(stamp || null); }
@@ -25,6 +26,8 @@ export function SyncStatusBadge() {
   const data = rows.filter(r => r.op !== "sms");
   const review = rows.filter(r => r.op === "sms" && r.payload?.deliveryState === "unconfirmed");
   const sms = rows.filter(r => r.op === "sms" && r.payload?.deliveryState !== "unconfirmed");
+  const problemRows = rows.filter(row => !!row.lastError || row.payload?.deliveryState === "unconfirmed");
+  const visibleRows = errorsOnly ? problemRows : rows;
   const retry = async () => { setSyncing(true); try { await runSync({retrySchema:true}); } catch (e: any) { setError(e.message); } finally { setSyncing(false); await refresh(); } };
   return <>
     <Button type="button" size="sm" variant="outline" className="max-w-[230px] text-xs" onClick={() => setOpen(true)}>
@@ -37,13 +40,17 @@ export function SyncStatusBadge() {
       <p className="text-xs text-muted-foreground">यह pending काम की संख्या है; एक मरीज के कई बदलाव हो सकते हैं।</p>
       {error && <p role="alert" className="text-destructive">{error}</p>}
       <Button type="button" disabled={syncing || !online} onClick={() => void retry()}>अभी sync करें</Button>
-      {rows.map(r => <div key={r.id} className="rounded border p-3 text-sm">
+      <div className="flex gap-2">
+        <Button type="button" variant={!errorsOnly ? "default" : "outline"} aria-pressed={!errorsOnly} onClick={() => setErrorsOnly(false)}>सभी ({rows.length})</Button>
+        <Button type="button" variant={errorsOnly ? "default" : "outline"} aria-pressed={errorsOnly} onClick={() => setErrorsOnly(true)}>त्रुटि / जाँच बाकी ({problemRows.length})</Button>
+      </div>
+      {visibleRows.map(r => <div key={r.id} className="rounded border p-3 text-sm">
         <p className="font-medium">{r.table} · {r.op} · {r.payload?.patientName || r.payload?.name || r.rowId || r.tempId || r.id}</p>
         <p>प्रयास: {r.retries} · {new Date(r.createdAt).toLocaleString("en-IN")}</p>
         {r.lastError && <p className="break-words text-destructive">{r.lastError}</p>}{/schema cache|could not find the function/i.test(r.lastError||"")&&<p className="text-xs">Cloud SQL setup / schema cache ठीक करना बाकी है। रिकॉर्ड सुरक्षित है। SQL के बाद “अभी sync करें” दबाएँ।</p>}
         {r.op === "sms" && r.payload?.deliveryState === "unconfirmed" && <p>परिणाम अनिश्चित है। SMS Logs में gateway जाँचकर निर्णय लें। अपने आप दोबारा नहीं भेजा जाएगा।</p>}
       </div>)}
-      {!rows.length && <p>डिवाइस की queue में कोई काम बाकी नहीं है।</p>}
+      {!visibleRows.length && <p>{errorsOnly ? "कोई त्रुटि या जाँच बाकी नहीं है।" : "डिवाइस की queue में कोई काम बाकी नहीं है।"}</p>}
     </DialogContent></Dialog>
   </>;
 }

@@ -1,3 +1,4 @@
+import { billDue } from "./billAmounts";
 import { warmRegistrationNumbers, warmInvoiceNumbers } from "./patientRegistration";
 import { normalizeBill } from "./paymentLedger";
 import { smsCloudRow, SMS_REVIEW_STATUSES } from "./smsReview";
@@ -333,11 +334,15 @@ async function applyMutation(m: QueuedMutation): Promise<void> {
       const id=m.payload.messageId||crypto.randomUUID();const row={id,patient_name:patientName||'',mobile,message,status:'failed',sms_type:smsType||'bill_saved',sent_at:m.createdAt};
       await commitMutation({table:'sms_logs',op:'insert',tempId:id,payload:row},row);cLog.info('sync','SMS cancelled by patient preference');return;
     }
-    if(m.payload.billing_id && (!bill || !person || String(bill.status).toLowerCase()==='cancelled' && smsType==='bill_saved' || String(person.mobile||'').replace(/\D/g,'').slice(-10)!==String(mobile||'').replace(/\D/g,'').slice(-10))){
+    const staleDueReminder = bill && smsType === "due_reminder" && m.payload.expectedDue !== undefined
+      && Math.round(billDue(bill) * 100) / 100 !== m.payload.expectedDue;
+    const cancelledBill = (smsType === "bill_saved" || smsType === "due_reminder") && String(bill?.status).toLowerCase() === "cancelled";
+    const differentMobile = String(person?.mobile || "").replace(/\D/g, "").slice(-10) !== String(mobile || "").replace(/\D/g, "").slice(-10);
+    if (m.payload.billing_id && (!bill || !person || cancelledBill || staleDueReminder || differentMobile)) {
       const id=m.payload.messageId||crypto.randomUUID();
       const row={id,patient_name:patientName||'',mobile,message,status:'failed',sms_type:smsType||'bill_saved',sent_at:m.createdAt};
       await commitMutation({table:'sms_logs',op:'insert',tempId:id,payload:row},row);
-      await metaSet('sms:cancelled:'+id,'मरीज/नंबर बदला या bill रद्द हुआ; पुराना संदेश नहीं भेजा गया');return;
+      await metaSet('sms:cancelled:'+id,'मरीज, नंबर या बकाया बदला, या बिल रद्द हुआ। पुराना संदेश नहीं भेजा गया।');return;
     }
     // Invalid legacy entries must stay reviewable, never be acknowledged as sent.
     if (!isValidMobile(mobile)) throw new Error("Invalid SMS recipient; correct or cancel this queued message");

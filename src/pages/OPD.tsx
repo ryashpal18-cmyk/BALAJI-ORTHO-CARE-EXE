@@ -128,7 +128,12 @@ export default function OPD() {
   // Local lookup is immediate; late cloud results never replace a newer input.
   const handleMobileChange = async (mobile: string) => {
     const request = ++mobileRequest.current;
-    setRegForm(p => ({ ...p, mobile, name:"", age:"", gender:"", address:"" })); setExistingPatient(null); setMobileMatches([]); setNewFamilyMember(false);
+    setRegForm(previous => existingPatient
+      ? { ...previous, mobile, name: "", age: "", gender: "", address: "" }
+      : { ...previous, mobile });
+    setExistingPatient(null);
+    setMobileMatches([]);
+    setNewFamilyMember(false);
     const digits = mobile.replace(/\D/g, '').slice(-10);
     if (digits.length !== 10) { setMobileSearchStatus('idle'); return; }
     setMobileSearchStatus('searching');

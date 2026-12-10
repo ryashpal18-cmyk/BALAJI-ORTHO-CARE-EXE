@@ -1,5 +1,7 @@
+import { businessDate } from "./businessDate";
+import { isPlasterActive } from "./plasterActive";
 import { physioIdentity } from "./physioIdentity";
-import { validCalendarDate } from "./followupState";
+import { attendedVisit, validCalendarDate } from "./followupState";
 import { queryClient } from "./queryClient";
 import { withPaymentHistory, normalizeBill } from "./paymentLedger";
 import { commitMutation, commitBatch } from "./offlineDb";
@@ -95,7 +97,7 @@ export async function offlineUpdate(table: string, rowId: string, updates: any, 
     const existing = await cacheGetRow(table, rowId);
     if (!existing) throw new Error("Record not available locally; refresh before editing");
     rowId = existing.id || rowId;
-    const { _auditReason, _receiptId, _expectedPaid, _collectAmount, _workflowPatch, ...fields } = updates;
+    const { _auditReason, _receiptId, _expectedPaid, _collectAmount, _workflowPatch, _reopenPlasterReason, _undoFollowup, ...fields } = updates;
     if (table === "billing" && _expectedPaid !== undefined && Number(existing.amount_paid || 0) !== _expectedPaid)
       throw new Error("इस बिल का भुगतान बदल गया है। दोबारा खोलकर राशि जाँचें।");
     if (table === "billing" && _collectAmount !== undefined) {
@@ -105,11 +107,43 @@ export async function offlineUpdate(table: string, rowId: string, updates: any, 
       if (!Number.isFinite(amount) || amount <= 0 || amount > due) throw new Error("जमा राशि बकाया से अधिक या शून्य नहीं हो सकती");
       fields.amount_paid = Math.round((Number(existing.amount_paid || 0) + amount) * 100) / 100;
     }
+    let caseExpectation: Record<string, unknown> | undefined;
+    if (table === "fracture_cases" && _reopenPlasterReason !== undefined) {
+      const reason = String(_reopenPlasterReason).trim();
+      if (existing.plaster_status !== "Removed" || !reason) throw new Error("Removed केस और सुधार का कारण चाहिए।");
+      const now = new Date().toISOString();
+      fields.plaster_status = "Active";
+      fields.updated_at = now;
+      fields.workflow_data = {
+        ...existing.workflow_data,
+        removed_on: null,
+        plaster_reopened_on: isPlasterActive({ ...existing, plaster_status: "Active" }) ? existing.workflow_data?.plaster_reopened_on ?? null : businessDate(now),
+        plaster_reopen_history: [...(existing.workflow_data?.plaster_reopen_history || []), {
+          changed_at: now, reason, removed_on: existing.workflow_data?.removed_on ?? existing.removed_at ?? null,
+        }],
+      };
+      caseExpectation = { plaster_status: "Removed" };
+    }
+    if (table === "fracture_cases" && _undoFollowup) {
+      if (existing.plaster_status !== "Active" || !attendedVisit(existing) || existing.next_followup_date !== _undoFollowup)
+        throw new Error("Follow-up की स्थिति बदल चुकी है। सूची फिर खोलें।");
+      const now = new Date().toISOString();
+      const history = existing.workflow_data?.followup_history || [];
+      const last = history.at(-1);
+      const original = { date: existing.next_followup_date, state: "आ गया", checked_at: existing.workflow_data?.followup_checked_at ?? null };
+      fields.updated_at = now;
+      fields.workflow_data = {
+        ...existing.workflow_data, followup_state: "तय है", followup_for: existing.next_followup_date, followup_checked_at: null,
+        followup_history: [...history, ...(last?.state === original.state && last?.date === original.date ? [] : [original]),
+          { date: existing.next_followup_date, state: "तय है", checked_at: now, action: "attendance_reversed" }],
+      };
+      caseExpectation = { plaster_status: "Active", next_followup_date: _undoFollowup };
+    }
     if(_workflowPatch) fields.workflow_data={...existing.workflow_data,..._workflowPatch,...(_workflowPatch.followup_state?{followup_history:[...(existing.workflow_data?.followup_history||[]),{date:_workflowPatch.followup_for||existing.next_followup_date,state:_workflowPatch.followup_state,checked_at:_workflowPatch.followup_checked_at||new Date().toISOString()}]}:{})};
     let changes = table === "billing" ? normalizeBill(fields, existing) : { ...fields };
     if (table === "billing") changes = withPaymentHistory(existing, changes, _receiptId || tempId().slice(6), new Date().toISOString(), _collectAmount !== undefined ? "due_collection" : undefined);
-    const expectedBill=table==="billing"?Object.fromEntries(["amount","discount","amount_paid","status","patient_id","payment_history"].map(k=>[k,existing[k]??null])):undefined;
-    const item = { mutation: { table, op: "update", rowId, payload: changes, ...(expectedBill?{expectedBill}:{}), ...(_workflowPatch ? {expectedWorkflow:existing.workflow_data||{}} : {}), ...(_expectedPaid !== undefined ? { expectedPaid: _expectedPaid } : {}) }, row: changes, idField: opts.idField || "id" };
+    const expectedBill=table==="billing"?Object.fromEntries(["amount","discount","amount_paid","status","patient_id","payment_history"].map(k=>[k,existing[k]??null])):caseExpectation;
+    const item = { mutation: { table, op: "update", rowId, payload: changes, ...(expectedBill?{expectedBill}:{}), ...(_workflowPatch || caseExpectation ? {expectedWorkflow:existing.workflow_data||{}} : {}), ...(_expectedPaid !== undefined ? { expectedPaid: _expectedPaid } : {}) }, row: changes, idField: opts.idField || "id" };
     let saved;
     if (table === "billing") {
       const auditId = tempId();

@@ -18,7 +18,9 @@ const records=load('src/lib/patientRecords.ts'),care=load('src/lib/billSmsMessag
  assert.equal((await hooks.useAppointments().queryFn())[0].patients.name,'Current name');assert.equal((await hooks.usePhysioSessions().queryFn())[0].patients.name,'Current name');
  const update=hooks.useUpdateBill();await assert.rejects(update.mutationFn({id:'b',amount:1000,amount_paid:100,status:'Partial'}),/दोबारा/);
  const guarded=await update.mutationFn({id:'b',amount:1000,amount_paid:100,status:'Partial',expected_paid:100});assert.equal(guarded._expectedPaid,100);
- for(const [file,name]of [['src/pages/Billing.tsx','handleEditSave'],['src/pages/Dashboard.tsx','handleFullEdit']])assert.match(initializer(file,name),/expected_paid:/);
+ assert.match(initializer('src/pages/Billing.tsx','handleEditSave'),/expected_paid:/);
+ assert.ok(source('src/pages/Dashboard.tsx').includes('/billing?edit='));
+ assert.ok(source('src/pages/Billing.tsx').includes('new URLSearchParams(location.search).get("edit")'));
  const dueComponent=source('src/components/DueCollectionHistory.tsx');
  assert.match(dueComponent,/expectedBillPaid: Number\(bill\.amount_paid\)/);
  assert.match(dueComponent,/expectedReceiptAmount: target\.remaining/);

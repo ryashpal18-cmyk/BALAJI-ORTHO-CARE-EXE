@@ -1,16 +1,17 @@
 import { CollectPayment } from "@/components/CollectPayment";
 import paymentQrAsset from '@/assets/payment-qr.png';
-import { readBillDraft, saveBillDraft, clearBillDraft } from '@/lib/billDraft';
+import { readBillDrafts, saveBillDraft, changeBillDraft, draftKey, type BillDraft, type BillServiceDraft } from '@/lib/billDraft';
 import invoiceBrand from '@/assets/invoice-brand.jpg';
 import { invoiceTemplate } from '@/lib/invoiceTemplate';
-import { billCareCategory, buildBillWelcomeMessage } from "@/lib/billSmsMessage";
+import { billCareCategory, billServiceNames, buildBillWelcomeMessage } from "@/lib/billSmsMessage";
 import { cashTallyForPeriod } from "@/lib/collectionReport";
 import QRCode from "qrcode";
-import { invoiceNumber, displayBillNumber } from "@/lib/invoiceNumber";
-import { netBillAmount } from "@/lib/billAmounts";
+import { invoiceNumber, displayBillNumber, legacyInvoiceNumbers } from "@/lib/invoiceNumber";
+import { billDue, netBillAmount } from "@/lib/billAmounts";
 import { finishBillingRegistration, pendingBillingRegistration } from "@/lib/billingRegistration";
 import type { DirectoryPatient } from "@/lib/patientDirectory";
 import { safeReportHtml, writeReportDocument, escapeHtml } from "@/lib/safeReportHtml";
+import { filterPatients, searchText } from "@/lib/patientDirectory";
 import { businessDate } from "@/lib/businessDate";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -55,7 +56,7 @@ import {
   CalendarDays,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   useBills,
   useAddBill,
@@ -86,7 +87,7 @@ const safeDate = (val: any): string => {
   if (!val) return "—";
   const d = new Date(val);
   if (isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-IN");
+  return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" });
 };
 
 const statusStyle: Record<string, string> = {
@@ -108,9 +109,25 @@ const billDate = (createdAt: string) => {
   return toLocalDateInput(d);
 };
 
-interface ServiceItem {
-  name: string;
-  amount: string;
+type ServiceItem = BillServiceDraft;
+
+const lineTotal = (item: ServiceItem) => Math.round(Number(item.amount) * Number(item.quantity ?? 1) * 100) / 100;
+const validQuantity = (item: ServiceItem) => Number.isSafeInteger(Number(item.quantity ?? 1)) && Number(item.quantity ?? 1) > 0;
+const serviceDetails = (items: ServiceItem[]) => items.map(item => ({
+  name: item.name.trim(), quantity: Number(item.quantity ?? 1), rate: Number(item.amount),
+}));
+const billServiceString = (items: ServiceItem[]) => items.map(item => `${item.name.trim()}:${lineTotal(item)}`).join("|");
+
+function billEditServices(bill: any): ServiceItem[] {
+  if (Array.isArray(bill.workflow_data?.service_items) && bill.workflow_data.service_items.length) {
+    return bill.workflow_data.service_items.map((item: { name: string; quantity: number; rate: number }) => ({
+      name: item.name, amount: String(item.rate), quantity: String(item.quantity),
+    }));
+  }
+  return String(bill.service || "").split("|").map(item => {
+    const [name, amount] = item.trim().split(":");
+    return { name: name.trim(), amount: amount?.trim() || String(bill.amount) };
+  });
 }
 
 function billingPatientLabel(patient: DirectoryPatient) {
@@ -152,19 +169,17 @@ function buildInvoiceHTML(bill: any, logoUrl: string = "/images/logo.png") {
   const invoiceNo = displayBillNumber(bill);
   const _dateObj = bill.created_at ? new Date(bill.created_at) : new Date();
   const date = (!bill.created_at || isNaN(_dateObj.getTime()) ? new Date() : _dateObj).toLocaleDateString("en-IN", {
+    timeZone: "Asia/Kolkata",
     day: "2-digit",
     month: "short",
     year: "numeric",
   });
 
-  const services = bill.service.split("|").map((s: string) => {
-    const parts = s.trim().split(":");
-    return {
-      name: parts[0]?.trim() || s.trim(),
-      amount: parts[1] ? Number(parts[1].trim()) : Number(bill.amount),
-    };
-  });
-  const totalAmount = services.reduce((sum: number, s: any) => sum + (s.amount || 0), 0);
+  const services = billEditServices(bill).map(item => ({
+    name: Number(item.quantity ?? 1) > 1 ? `${item.name} (${item.quantity} × ₹${Number(item.amount).toLocaleString("en-IN")})` : item.name,
+    amount: lineTotal(item),
+  }));
+  const totalAmount = Number(bill.amount || 0);
   const amountPaid = Number((bill as any).amount_paid || 0);
   const discountAmt = Number((bill as any).discount || 0);
   const dueAmount = Math.max(totalAmount - discountAmt - amountPaid, 0);
@@ -367,6 +382,7 @@ async function generateAndUploadPDF(bill: any): Promise<string | null> { return 
 
 function BillingContent() {
   const location = useLocation();
+  const navigate = useNavigate();
   const registeredPatient = location.state?.registeredPatient as DirectoryPatient | undefined;
   const { data: bills, isLoading } = useBills();
   const { data: patients } = usePatients();
@@ -379,8 +395,9 @@ function BillingContent() {
   const deleteBillAsync = deleteBill.mutateAsync;
   const updateBillStatus = updateBill.mutate;
   const { isAdmin } = useIsAdmin();
-  const [availableDraft,setAvailableDraft]=useState(readBillDraft);
-  const [open, setOpen] = useState(() => location.state?.createBill === true && !availableDraft);
+  const [drafts, setDrafts] = useState(readBillDrafts);
+  const [activeDraft, setActiveDraft] = useState<{ key: string; id: string }>(() => ({ key: draftKey(), id: crypto.randomUUID() }));
+  const [open, setOpen] = useState(() => location.state?.createBill === true);
   const [editOpen, setEditOpen] = useState(false);
   const [editingBill, setEditingBill] = useState<any>(null);
 
@@ -403,18 +420,41 @@ function BillingContent() {
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const navPatientConsumedRef = useRef<string>();
-  const [draftError,setDraftError]=useState('');
-  useEffect(()=>{
-    if (!open || editingBill || availableDraft) return;
-    try { saveBillDraft({selectedPatient,patientSearch,services,amountPaid,discountAmount,paymentMode,doctorChoice});setDraftError(''); }
-    catch { setDraftError('अधूरा बिल सुरक्षित नहीं हो पाया। ऐप बंद करने से पहले बिल सेव करें।'); }
-  },[open,editingBill,availableDraft,selectedPatient,patientSearch,services,amountPaid,discountAmount,paymentMode,doctorChoice]);
-  const restoreDraft=()=>{const d=availableDraft;if(!d)return;setSelectedPatient(d.selectedPatient||'');setPatientSearch(d.patientSearch||'');setServices(d.services);setAmountPaid(d.amountPaid||'');setDiscountAmount(d.discountAmount||'');setPaymentMode(d.paymentMode||'');setDoctorChoice(d.doctorChoice||DEFAULT_DOCTOR_VALUE);setAvailableDraft(null);setOpen(true);};
+  const [draftError, setDraftError] = useState("");
+  const [showDeleted, setShowDeleted] = useState(false);
+  const currentDraftKey = draftKey();
+  useEffect(() => { setDrafts(readBillDrafts(currentDraftKey)); }, [currentDraftKey]);
+  useEffect(() => {
+    if (!open || editingBill || !services.some(item => item.name.trim() || item.amount.trim())) return;
+    try {
+      saveBillDraft(activeDraft.key, { id: activeDraft.id, selectedPatient, patientSearch, services, amountPaid, discountAmount, paymentMode, doctorChoice });
+      setDraftError("");
+    } catch {
+      setDraftError("अधूरा बिल सुरक्षित नहीं हो पाया। ऐप बंद करने से पहले बिल सेव करें।");
+    }
+  }, [open, activeDraft, editingBill, selectedPatient, patientSearch, services, amountPaid, discountAmount, paymentMode, doctorChoice]);
 
+  const changeDraft = (draft: BillDraft, action: "delete" | "restore") => {
+    try { setDrafts(changeBillDraft(draftKey(), draft.id, action)); }
+    catch { setDraftError("Draft बदलना संभव नहीं हुआ।"); }
+  };
+
+  const restoreDraft = (draft: BillDraft) => {
+    setActiveDraft({ key: draftKey(), id: draft.id });
+    setSelectedPatient(draft.selectedPatient || "");
+    setPatientSearch(draft.patientSearch || "");
+    setServices(draft.services);
+    setAmountPaid(draft.amountPaid || "");
+    setDiscountAmount(draft.discountAmount || "");
+    setPaymentMode(draft.paymentMode || "");
+    setDoctorChoice(draft.doctorChoice || DEFAULT_DOCTOR_VALUE);
+    setOpen(true);
+  };
 
   useEffect(() => {
     if (!registeredPatient?.id || navPatientConsumedRef.current === location.key) return;
     navPatientConsumedRef.current = location.key;
+    setActiveDraft({ key: draftKey(), id: crypto.randomUUID() });
     setSelectedPatient(registeredPatient.id);
     setPatientSearch("");
     setServices([{ name: "", amount: "" }]);
@@ -440,20 +480,28 @@ function BillingContent() {
     }
   };
 
+  const [invoiceSearch, setInvoiceSearch] = useState("");
+  const [serviceFilter, setServiceFilter] = useState("");
+  const editFromDashboard = new URLSearchParams(location.search).get("edit");
+  const globalBillSearch = searchText(invoiceSearch);
+  const serviceOptions = useMemo(() => [...new Set((bills || []).flatMap(bill => billServiceNames(bill.service)))].sort(), [bills]);
   const filteredBills = useMemo(() => (bills || []).filter((bill) => {
     const date = billDate(bill.created_at);
-    return date >= fromDate && date <= toDate;
+    const identifiers = [displayBillNumber(bill), ...legacyInvoiceNumbers(bill.id),
+      bill.invoice_number ? `BILL-${String(bill.invoice_number).padStart(6, "0")}` : ""];
+    return (globalBillSearch ? identifiers.some(id => searchText(id).includes(globalBillSearch)) : date >= fromDate && date <= toDate)
+      && (!serviceFilter || billServiceNames(bill.service).includes(serviceFilter));
   }).slice().sort((a, b) => {
     const ta = a.created_at && !isNaN(new Date(a.created_at).getTime()) ? new Date(a.created_at).getTime() : 0;
     const tb = b.created_at && !isNaN(new Date(b.created_at).getTime()) ? new Date(b.created_at).getTime() : 0;
     return tb - ta;
-  }), [bills, fromDate, toDate]);
+  }), [bills, fromDate, toDate, globalBillSearch, serviceFilter]);
 
   const cashTally = useMemo(() => cashTallyForPeriod(bills || [], fromDate, toDate,reportPatients || []), [bills, reportPatients, fromDate, toDate]);
   const pageCount = Math.max(1, Math.ceil(filteredBills.length / BILLS_PER_PAGE));
   const currentPage = Math.min(billPage, pageCount);
   const visibleBills = useMemo(() => filteredBills.slice((currentPage - 1) * BILLS_PER_PAGE, currentPage * BILLS_PER_PAGE), [filteredBills, currentPage]);
-  useEffect(() => { setBillPage(1); }, [fromDate, toDate]);
+  useEffect(() => { setBillPage(1); }, [fromDate, toDate, globalBillSearch, serviceFilter]);
   
   // Sort patient data once; searching or typing amounts must not repeatedly sort.
   const sortedPatients = useMemo(() => {
@@ -475,13 +523,20 @@ function BillingContent() {
       (id === normId(registeredPatient?.id) ? registeredPatient : undefined);
   }, [sortedPatients, selectedPatient, registeredPatient]);
   const filteredPatients = useMemo(() => {
-    const q = patientSearch.toLowerCase(), digits = patientSearch.replace(/\D/g, '');
-    return sortedPatients.filter(p => !patientSearch || p.name?.toLowerCase().includes(q) || (digits.length > 0 && p.mobile?.includes(digits)));
+    if (!patientSearch.trim()) return sortedPatients;
+    const matching = new Set(filterPatients(sortedPatients, patientSearch, "", null).map(patient => patient.id));
+    return sortedPatients.filter(patient => matching.has(patient.id));
   }, [sortedPatients, patientSearch]);
   const patientOptions = useMemo(() => {
     if (!selectedOption) return filteredPatients.slice(0, 50);
     return [selectedOption, ...filteredPatients.filter(p => normId(p.id) !== normId(selectedOption.id)).slice(0, 49)];
   }, [filteredPatients, selectedOption]);
+
+  const olderDue = useMemo(() => {
+    if (!selectedPatient) return 0;
+    return (bills || []).filter(bill => normId(bill.patient_id) === normId(selectedPatient))
+      .reduce((sum, bill) => sum + Math.round(billDue(bill) * 100), 0) / 100;
+  }, [bills, selectedPatient]);
 
   const addServiceRow = () => setServices((prev) => [...prev, { name: "", amount: "" }]);
   const removeServiceRow = (idx: number) => setServices((prev) => prev.filter((_, i) => i !== idx));
@@ -492,10 +547,10 @@ function BillingContent() {
     setServices((prev) => prev.map((s, i) => (i === idx ? { ...s, [field]: safeValue } : s)));
   };
 
-  const totalAmount = Math.round(services.filter(s => s.name.trim() && s.amount.trim()).reduce((sum, s) => sum + Number(s.amount), 0) * 100) / 100;
+  const totalAmount = Math.round(services.filter(s => s.name.trim() && s.amount.trim()).reduce((sum, s) => sum + lineTotal(s), 0) * 100) / 100;
   const xrayTotal = services
     .filter(s => s.name.trim() && s.amount.trim() && isXrayService(s.name))
-    .reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
+    .reduce((sum, s) => sum + (lineTotal(s) || 0), 0);
   const selectedDoctor = doctorChoice === DEFAULT_DOCTOR_VALUE
     ? null
     : doctors.find((d) => normId(d.id) === doctorChoice) || null;
@@ -538,14 +593,33 @@ function BillingContent() {
     [deleteBillAsync],
   );
 
-  const handleAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleNewBillOpenChange = (value: boolean) => {
+    setOpen(value);
+    if (value) {
+      setActiveDraft({ key: draftKey(), id: crypto.randomUUID() });
+      return;
+    }
+    setDrafts(readBillDrafts());
+    setServices([{ name: "", amount: "" }]);
+    setAmountPaid("");
+    setDiscountAmount("");
+    setSelectedPatient("");
+    setSuggestions([]);
+    setSugForRow(-1);
+    setPaymentMode("");
+    setPatientSearch("");
+    setDoctorChoice(DEFAULT_DOCTOR_VALUE);
+  };
+
+  const [duplicateBill, setDuplicateBill] = useState<any>(null);
+  const handleAdd = async (e?: React.FormEvent, allowDuplicate = false) => {
+    e?.preventDefault();
     if (discountError) return;
     if (services.some(s => (s.name.trim() || s.amount.trim()) && (!s.name.trim() || !s.amount.trim()))) {
       toast({ title: 'हर service का नाम और रकम भरें', variant: 'destructive' }); return;
     }
     const validServices = services.filter((s) => s.name.trim() && s.amount.trim());
-    if (validServices.some(s => !Number.isFinite(Number(s.amount)) || Number(s.amount) < 0) || paidNum < 0) {
+    if (validServices.some(s => !Number.isFinite(Number(s.amount)) || Number(s.amount) < 0 || !validQuantity(s) || !Number.isFinite(lineTotal(s))) || paidNum < 0) {
       toast({ title: 'रकम और discount जाँचें', variant: 'destructive' }); return;
     }
     const patientId = selectedOption?.id || selectedPatient;
@@ -561,11 +635,32 @@ function BillingContent() {
     creatingBill.current = true;
     setIsSending(true);
     try {
-      const serviceStr = validServices.map((s) => `${s.name}:${s.amount}`).join("|");
+      const serviceStr = billServiceString(validServices);
+      const createdAt = new Date().toISOString();
+      if (!allowDuplicate) {
+        const { cacheGetAll } = await import("@/lib/offlineDb");
+        const localBills = await cacheGetAll("billing");
+        const signature = (service: string) => service.split("|").map(item => {
+          const separator = item.lastIndexOf(":");
+          if (separator < 0) return searchText(item);
+          const rate = item.slice(separator + 1).trim();
+          return searchText(item.slice(0, separator)) + ":" + (rate && Number.isFinite(Number(rate)) ? Number(rate) : rate);
+        }).sort().join("|");
+        const wanted = signature(serviceStr);
+        const match = [...localBills, ...(bills || [])].find(bill => bill.status !== "Cancelled"
+          && normId(bill.patient_id) === normId(patientId)
+          && businessDate(bill.created_at) === businessDate(createdAt)
+          && Number(bill.amount) === totalAmount && signature(bill.service || "") === wanted);
+        if (match) {
+          setDuplicateBill(match);
+          return;
+        }
+      }
       const status = computeStatus();
       const result = await addBill.mutateAsync({
         patient_id: patientId,
         service: serviceStr,
+        service_items: serviceDetails(validServices),
         amount: totalAmount,
         status,
         amount_paid: paidNum,
@@ -580,7 +675,7 @@ function BillingContent() {
         // 🔒 FIX: created_at yahin lock karo — offline din/din-raat use hone
         // par bill agle din sync ho to bhi Supabase apna "now()" laga ke
         // aaj ki date na de de, isliye asli banaye jaane ka time bhejte hain.
-        created_at: new Date().toISOString(),
+        created_at: createdAt,
       } as any);
 
       toast({ title: "✅ Bill Saved", description: result.smsQueued ? "Bill aur SMS queue PC par save ho gaye" : "Bill saved. Valid mobile nahi hai, isliye SMS queue nahi hua." });
@@ -638,7 +733,11 @@ function BillingContent() {
 
       finishBillingRegistration(patientId);
       setSelectedPatient("");
-      clearBillDraft();
+      try {
+        setDrafts(changeBillDraft(activeDraft.key, activeDraft.id, "complete"));
+      } catch {
+        toast({ title: "बिल सेव है। Draft सूची को अपडेट नहीं कर पाए।", variant: "destructive" });
+      }
       setServices([{ name: "", amount: "" }]);
       setAmountPaid("");
       setDiscountAmount("");
@@ -687,17 +786,22 @@ function BillingContent() {
 
   const handleEdit = useCallback((bill: any) => {
     setEditingBill(bill);
-    const parsedServices = bill.service.split("|").map((s: string) => {
-      const parts = s.trim().split(":");
-      return { name: parts[0]?.trim() || "", amount: parts[1]?.trim() || String(bill.amount) };
-    });
-    setServices(parsedServices);
+    setServices(billEditServices(bill));
     setAmountPaid(String((bill as any).amount_paid || 0));
     setDiscountAmount(String((bill as any).discount || ""));
     setPaymentMode((bill as any).payment_mode || "");
     setDoctorChoice(bill.doctor_id ? normId(bill.doctor_id) : DEFAULT_DOCTOR_VALUE);
     setEditOpen(true);
   }, []);
+
+  useEffect(() => {
+    if (!editFromDashboard) return;
+    const bill = bills?.find(item => normId(item.id) === normId(editFromDashboard));
+    if (bill) {
+      handleEdit(bill);
+      navigate("/billing", { replace: true });
+    }
+  }, [editFromDashboard, bills, handleEdit, navigate]);
 
   const [editReason, setEditReason] = useState("");
   const handleEditSave = async (e: React.FormEvent) => {
@@ -708,7 +812,7 @@ function BillingContent() {
       toast({ title: 'हर service का नाम और रकम भरें', variant: 'destructive' }); return;
     }
     const validServices = services.filter((s) => s.name.trim() && s.amount.trim());
-    if (validServices.some(s => !Number.isFinite(Number(s.amount)) || Number(s.amount) < 0) || paidNum < 0) {
+    if (validServices.some(s => !Number.isFinite(Number(s.amount)) || Number(s.amount) < 0 || !validQuantity(s) || !Number.isFinite(lineTotal(s))) || paidNum < 0) {
       toast({ title: 'रकम और discount जाँचें', variant: 'destructive' }); return;
     }
     if (validServices.length === 0) {
@@ -721,13 +825,14 @@ function BillingContent() {
     }
     setIsSending(true);
     try {
-      const serviceStr = validServices.map((s) => `${s.name}:${s.amount}`).join("|");
+      const serviceStr = billServiceString(validServices);
       const status = computeStatus();
       await updateBill.mutateAsync({
         id: editingBill.id,
         expected_paid: Number(editingBill.amount_paid || 0),
         audit_reason: editReason.trim(),
         service: serviceStr,
+        service_items: serviceDetails(validServices),
         amount: totalAmount,
         status,
         amount_paid: paidNum,
@@ -815,7 +920,10 @@ function BillingContent() {
         Mobile: patient?.mobile || "",
         "Village/Address": patient?.address || "",
         Service: displayService,
+        "Invoice Number": displayBillNumber(bill),
         "Amount (₹)": Number(bill.amount),
+        "Discount (₹)": Number(bill.discount || 0),
+        "Net Amount (₹)": netBillAmount(bill),
         "Paid (₹)": Number((bill as any).amount_paid || 0),
         "Due (₹)": Math.max(netBillAmount(bill) - Number((bill as any).amount_paid || 0), 0),
         "Payment Mode": (bill as any).payment_mode || "",
@@ -1005,6 +1113,14 @@ function BillingContent() {
               )}
             </div>
             <Input
+              type="number" min="1" step="1"
+              aria-label={`Service ${idx + 1} quantity`}
+              title="मात्रा"
+              className="w-16 h-9"
+              value={s.quantity ?? "1"}
+              onChange={e => updateService(idx, "quantity", e.target.value)}
+            />
+            <Input
               ref={(el) => (serviceAmountRefs.current[idx] = el)}
               type="number" min="0" step="0.01"
               aria-label={`Service ${idx + 1} rate`}
@@ -1014,6 +1130,7 @@ function BillingContent() {
               onChange={(e) => updateService(idx, "amount", e.target.value)}
               onKeyDown={(e) => handleServiceAmountKeyDown(e, idx)}
             />
+            <span className="min-w-16 pt-2 text-right text-xs">₹{(lineTotal(s) || 0).toLocaleString("en-IN")}</span>
             {services.length > 1 && (
               <Button type="button" variant="ghost" size="icon"
                 className="h-8 w-8 text-destructive mt-0.5"
@@ -1239,7 +1356,36 @@ function BillingContent() {
   return (
       <div className="space-y-6 page-enter">
         {collectTarget && <CollectPayment bill={collectTarget} initiallyOpen onClose={()=>setCollectTarget(null)}/>}
-        {availableDraft && <div role="status" className="rounded border p-3">अधूरा बिल उपलब्ध है। <Button variant="outline" onClick={restoreDraft}>पिछला बिल खोलें</Button> <Button variant="ghost" onClick={()=>{clearBillDraft();setAvailableDraft(null);}}>Draft हटाएँ</Button></div>}{draftError && <p role="alert">{draftError}</p>}
+        {drafts.length > 0 && <div className="space-y-2 rounded border p-3">
+          <p className="font-medium">अधूरे बिल</p>
+          {drafts.filter(draft => !draft.deletedAt || showDeleted).map(draft => <div key={draft.id} className="flex flex-wrap items-center gap-2">
+            <span className="text-sm">{sortedPatients.find(patient => normId(patient.id) === normId(draft.selectedPatient))?.name || draft.patientSearch || "मरीज चुना नहीं"} · {safeDate(draft.savedAt)}</span>
+            {draft.deletedAt
+              ? <Button variant="outline" size="sm" onClick={() => changeDraft(draft, "restore")}>वापस लाएँ</Button>
+              : <><Button variant="outline" size="sm" onClick={() => restoreDraft(draft)}>Draft खोलें</Button>
+                <Button variant="ghost" size="sm" onClick={() => changeDraft(draft, "delete")}>Draft हटाएँ</Button></>}
+          </div>)}
+          {drafts.some(draft => draft.deletedAt) && <Button variant="ghost" size="sm" onClick={() => setShowDeleted(value => !value)}>{showDeleted ? "हटाए Draft छिपाएँ" : "हाल में हटाए गए Drafts"}</Button>}
+        </div>}
+        {draftError && <p role="alert">{draftError}</p>}
+        <AlertDialog open={!!duplicateBill} onOpenChange={value => { if (!value) setDuplicateBill(null); }}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>ऐसा बिल आज पहले से बना है</AlertDialogTitle>
+              <AlertDialogDescription>{duplicateBill && `${displayBillNumber(duplicateBill)} · ${safeDate(duplicateBill.created_at)} · ₹${Number(duplicateBill.amount).toLocaleString("en-IN")}`}</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>बिल पर लौटें</AlertDialogCancel>
+              <Button variant="outline" onClick={() => {
+                setInvoiceSearch(displayBillNumber(duplicateBill));
+                setServiceFilter("");
+                setDuplicateBill(null);
+                handleNewBillOpenChange(false);
+              }}>पुराना बिल देखें</Button>
+              <AlertDialogAction onClick={() => void handleAdd(undefined, true)}>फिर भी नया बिल बनाएँ</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div style={{
             background: "linear-gradient(135deg, #0d2351 0%, #1e57b0 55%, #0e7c4a 100%)",
@@ -1265,20 +1411,7 @@ function BillingContent() {
             </Button>
             <Dialog
               open={open}
-              onOpenChange={(v) => {
-                setOpen(v);
-                if (!v) {
-                  setAvailableDraft(readBillDraft());
-                  setServices([{ name: "", amount: "" }]);
-                  setAmountPaid("");
-                  setDiscountAmount("");
-                  setSelectedPatient("");
-                  setSuggestions([]); setSugForRow(-1);
-                  setPaymentMode("");
-                  setPatientSearch("");
-                  setDoctorChoice(DEFAULT_DOCTOR_VALUE);
-                }
-              }}
+              onOpenChange={handleNewBillOpenChange}
             >
               <DialogTrigger asChild>
                 <Button className="gap-2">
@@ -1292,11 +1425,15 @@ function BillingContent() {
                 </DialogHeader>
                 <form ref={billFormRef} onSubmit={handleAdd} className="space-y-4">
                   <div className="space-y-2">
-                    <Label>Patient (Search by name or mobile)</Label>
+                    <Label>Patient (नाम, मोबाइल या BAOR नंबर)</Label>
                     <Input
                       placeholder="🔍 Type name or mobile number..."
                       value={patientSearch}
-                      onChange={(e) => setPatientSearch(e.target.value)}
+                      aria-label="मरीज का नाम, मोबाइल या BAOR नंबर"
+                      onChange={e => {
+                        setPatientSearch(e.target.value);
+                        if (e.target.value.trim() && selectedOption && !filterPatients([selectedOption], e.target.value, "", null).length) setSelectedPatient("");
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") {
                           e.preventDefault();
@@ -1330,6 +1467,10 @@ function BillingContent() {
                     </Select>
                     {filteredPatients.length > 50 && <p className="text-xs text-muted-foreground">{filteredPatients.length} मरीज मिले। पहले 50 दिख रहे हैं; सही मरीज के लिए नाम या मोबाइल लिखें।</p>}
                   </div>
+                  {olderDue > 0 && <div className="flex items-center justify-between gap-2 rounded border border-warning/40 p-2 text-sm">
+                    <span>पुराना बकाया ₹{olderDue.toLocaleString("en-IN")}</span>
+                    <Button type="button" size="sm" variant="outline" onClick={() => navigate("/due-amount?patient=" + encodeURIComponent(normId(selectedPatient)))}>बकाया देखें</Button>
+                  </div>}
                   {renderDoctorSelect()}
                   {renderServiceForm()}
                   {renderPaymentSection()}
@@ -1455,6 +1596,20 @@ function BillingContent() {
               {renderDoctorSelect()}
               {renderServiceForm()}<div className="space-y-1"><Label htmlFor="bill-edit-reason">बिल बदलने का कारण *</Label><Input id="bill-edit-reason" value={editReason} onChange={e => setEditReason(e.target.value)} required placeholder="जैसे गलत रेट सुधारना" /></div>
               {renderPaymentSection()}
+              {editingBill && <table className="w-full text-sm">
+                <caption className="text-left font-medium">सेव करने से पहले बदलाव</caption>
+                <thead><tr><th scope="col">रकम</th><th scope="col">पहले</th><th scope="col">अब</th></tr></thead>
+                <tbody>{[
+                  ["बिल राशि", Number(editingBill.amount), totalAmount],
+                  ["छूट", Number(editingBill.discount || 0), discountNum],
+                  ["जमा", Number(editingBill.amount_paid || 0), paidNum],
+                  ["बकाया", billDue(editingBill), dueAmount],
+                ].map(([label, before, after]) => <tr key={label} className="border-t text-center">
+                  <th scope="row" className="text-left font-normal">{label}</th>
+                  <td>₹{Number(before).toLocaleString("en-IN")}</td>
+                  <td>₹{Number(after).toLocaleString("en-IN")}</td>
+                </tr>)}</tbody>
+              </table>}
               <Button data-diagnostic-action="update-bill" type="submit" className="w-full" disabled={updateBill.isPending || isSending || !!discountError}>
                 {isSending
                   ? "Saving & sending..."
@@ -1470,10 +1625,18 @@ function BillingContent() {
           <CardHeader>
             <CardTitle className="font-heading text-base flex items-center gap-2">
               <Receipt className="h-4 w-4 text-primary" />
-              Date Wise Bills ({fromDate} to {toDate})
+              {globalBillSearch ? "Invoice Search" : `Date Wise Bills (${fromDate} to ${toDate})`}
             </CardTitle>
           </CardHeader>
           <CardContent>
+            <div className="mb-3 flex flex-wrap gap-3">
+              <Input className="max-w-xs" placeholder="इनवॉइस नंबर जैसे BILL-000123" aria-label="इनवॉइस नंबर" value={invoiceSearch} onChange={event => setInvoiceSearch(event.target.value)} />
+              <select className="rounded border bg-background px-3" aria-label="सेवा फ़िल्टर" value={serviceFilter} onChange={event => setServiceFilter(event.target.value)}>
+                <option value="">सभी सेवाएँ</option>
+                {serviceOptions.map(service => <option key={service} value={service}>{service}</option>)}
+              </select>
+              {globalBillSearch && <span className="self-center text-xs text-muted-foreground">सभी तारीखों में इनवॉइस खोज</span>}
+            </div>
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
               <p role="status" aria-label="Bill list page">कुल {filteredBills.length} बिल • पेज {currentPage} / {pageCount}</p>
               <div className="flex gap-2">
@@ -1501,7 +1664,7 @@ function BillingContent() {
                     {filteredBills.length === 0 && (
                       <tr>
                         <td colSpan={7} className="py-6 text-center text-muted-foreground">
-                          Selected date range me koi bill nahi hai
+                          इन फ़िल्टर में कोई बिल नहीं मिला।
                         </td>
                       </tr>
                     )}

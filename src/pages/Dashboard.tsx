@@ -1,25 +1,25 @@
+import { businessDate } from "@/lib/businessDate";
+import { displayBillNumber } from "@/lib/invoiceNumber";
+import { getDashModules } from "@/lib/appConfig";
 import { CollectPayment } from '@/components/CollectPayment';
-import { uniquePatientCount } from '@/lib/reportMetrics';
+import { canonicalId, uniquePatientCount } from '@/lib/reportMetrics';
 import { billDue, netBillAmount } from "@/lib/billAmounts";
 import { normalizeIndianMobile } from "@/lib/mobile";
 import { ClinicHologramIcon } from "@/components/ClinicHologramIcon";
 import { useTheme } from "@/lib/themeContext";
 import { DashboardLayout } from "@/components/DashboardLayout";
 import { StatCard } from "@/components/StatCard";
-import { Users, Calendar, Receipt, UserPlus, IndianRupee, MessageCircle, Pencil, CheckCircle, X, Wallet } from "lucide-react";
+import { Users, Calendar, Receipt, UserPlus, IndianRupee, MessageCircle, Pencil, Wallet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { useDashboardStats, useTodayBills, usePendingBills, useUpdateBill } from "@/hooks/useDatabase";
+import { useDashboardStats, useTodayBills, usePendingBills } from "@/hooks/useDatabase";
 import { useNavigate } from "react-router-dom";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { OrthoPanel } from "@/components/ortho/OrthoPanel";
 import logo from "@/assets/logo.png";
-import { lazy, Suspense, useState, type PointerEvent } from "react";
+import { lazy, Suspense, useMemo, useState, type PointerEvent } from "react";
 import { toast } from "@/hooks/use-toast";
 
 const ClinicHologram = lazy(() => import("@/components/ClinicHologram").then(module => ({ default: module.ClinicHologram })));
@@ -69,21 +69,26 @@ export default function Dashboard() {
   const scifi = mode === "scifi";
   const { data: stats } = useDashboardStats();
   const { data: todayBills } = useTodayBills();
-  const { data: pendingBills, refetch: refetchPending } = usePendingBills();
-  const updateBill = useUpdateBill();
+  const { data: pendingBills } = usePendingBills();
+  const modules = getDashModules();
 
   // ── Quick Pay popup state ──
   const [qpBill, setQpBill] = useState<any>(null);
 
-  // ── Full Edit popup state ──
-  const [editBill, setEditBill] = useState<any>(null);
-  const [editPaid, setEditPaid] = useState("");
-  const [editMode, setEditMode] = useState("Cash");
-  const [editServices, setEditServices] = useState<{name:string; amount:string}[]>([]);
-  const [editSaving, setEditSaving] = useState(false);
-
+  const [selectedDuePatient, setSelectedDuePatient] = useState<string | null>(null);
   const todayTotalAmount = Number(stats?.todayRevenue || 0);
-  const pendingTotal = pendingBills?.reduce((sum, b) => sum + billDue(b), 0) || 0;
+  const pendingTotal = (pendingBills || []).reduce((sum, bill) => sum + Math.round(billDue(bill) * 100), 0) / 100;
+  const dueGroups = useMemo(() => {
+    const groups = new Map<string, NonNullable<typeof pendingBills>>();
+    for (const bill of pendingBills || []) {
+      const key = canonicalId(bill.patient_id) || bill.id;
+      const group = groups.get(key);
+      if (group) group.push(bill);
+      else groups.set(key, [bill]);
+    }
+    return groups;
+  }, [pendingBills]);
+  const selectedDueBills = dueGroups.get(selectedDuePatient || "") || [];
 
   // ── WhatsApp Reminder ──
   const buildDueReminder = (patient: any, total: number, paid: number, due: number) =>
@@ -103,53 +108,6 @@ export default function Dashboard() {
 
 
 
-  // ── Full Edit: services bhi change kar sako ──
-  const openFullEdit = (bill: any) => {
-    const parsed = bill.service.split("|").map((s: string) => {
-      const parts = s.trim().split(":");
-      return { name: parts[0]?.trim() || "", amount: parts[1]?.trim() || "" };
-    });
-    setEditBill(bill);
-    setEditServices(parsed);
-    setEditPaid(String((bill as any).amount_paid || 0));
-    setEditMode((bill as any).payment_mode || "Cash");
-  };
-
-  const handleFullEdit = async () => {
-    if (!editBill) return;
-    setEditSaving(true);
-    const valid = editServices.filter(s => s.name && s.amount);
-    if (!valid.length) {
-      toast({ title: "Error", description: "Kam se kam ek service chahiye", variant: "destructive" });
-      setEditSaving(false);
-      return;
-    }
-    const total = valid.reduce((sum, s) => sum + (parseFloat(s.amount) || 0), 0);
-    const paid = parseFloat(editPaid) || 0;
-    const status = paid <= 0 ? "Pending" : paid >= Math.max(total - Number(editBill.discount || 0), 0) ? "Paid" : "Partial";
-    const serviceStr = valid.map(s => `${s.name}:${s.amount}`).join("|");
-    try {
-      await updateBill.mutateAsync({
-        id: editBill.id,
-        expected_paid: Number(editBill.amount_paid || 0),
-        service: serviceStr,
-        amount: total,
-        amount_paid: paid,
-        status,
-        payment_mode: editMode,
-      } as any);
-      toast({ title: "✅ Bill Updated", description: `${(editBill.patients as any)?.name} — Bill update ho gaya` });
-      setEditBill(null);
-      refetchPending();
-    } catch (err: any) {
-      toast({ title: "Error", description: err.message, variant: "destructive" });
-    } finally {
-      setEditSaving(false);
-    }
-  };
-
-  const SERVICE_OPTIONS = ["OPD Consultation","X-Ray","Physiotherapy","Procedure","IPD Stay","Plaster","MOT Charge","Medicine","Dressing","Injection","Blood Test","Other"];
-
   return (
     <DashboardLayout>
       <div className={scifi ? "clinic-command-dashboard" : "space-y-6"}>
@@ -168,12 +126,12 @@ export default function Dashboard() {
                   <ClinicHologramIcon kind="calendar" /> <span>Book Appointment</span>
                 </Button>
               </div>
-              <div className="clinic-command-stats">
+              {modules.statCards && <div className="clinic-command-stats">
                 <CommandStat title="Patients Today" value={uniquePatientCount(todayBills || [])} icon="patients" />
                 <CommandStat title="Appointments" value={stats?.todayAppointments ?? 0} icon="calendar" violet />
                 <CommandStat title="Bills Today" value={todayBills?.length ?? 0} icon="bill" />
                 <CommandStat title="Today's Collection" value={`₹${todayTotalAmount.toLocaleString("en-IN")}`} icon="collection" violet />
-              </div>
+              </div>}
             </section>
             <Suspense fallback={<div className="clinic-anatomy-panel" aria-hidden="true" />}>
               <ClinicHologram />
@@ -211,7 +169,7 @@ export default function Dashboard() {
           </div>
         )}
 
-        {!scifi && (
+        {!scifi && modules.statCards && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 dash-animate dash-animate-1">
             <StatCard title="Today's Patients" value={uniquePatientCount(todayBills || [])} icon={Users} variant="primary" />
             <StatCard title="Appointments" value={stats?.todayAppointments ?? 0} icon={Calendar} variant="secondary" />
@@ -250,7 +208,7 @@ export default function Dashboard() {
             </Card>
           )}
           {/* Today's Patients */}
-          <Card className={scifi ? "dash-card clinic-command-panel" : "dash-card dash-animate dash-animate-2"}>
+          {modules.todayPatients && <Card className={scifi ? "dash-card clinic-command-panel" : "dash-card dash-animate dash-animate-2"}>
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-base font-heading flex items-center gap-2">
@@ -311,82 +269,39 @@ export default function Dashboard() {
                 </>
               )}
             </CardContent>
-          </Card>
+          </Card>}
         </div>
 
         {/* Pending Dues */}
-        {pendingBills && pendingBills.length > 0 && (
+        {modules.pendingDues && pendingBills && pendingBills.length > 0 && (
           <Card className="border-warning/30 dash-card dash-animate dash-animate-3">
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between">
                 <CardTitle className="text-base font-heading flex items-center gap-2 text-warning">
                   <Receipt className="h-4 w-4" />
-                  Pending Dues ({pendingBills.length} patients) — ₹{pendingTotal.toLocaleString()}
+                  Pending Dues ({dueGroups.size} मरीज · {pendingBills.length} बकाया बिल) · ₹{pendingTotal.toLocaleString("en-IN")}
                 </CardTitle>
-                <Button variant="ghost" size="sm" className="text-primary text-xs" onClick={() => navigate("/billing")}>View All</Button>
+                <Button variant="ghost" size="sm" className="text-primary text-xs" onClick={() => navigate("/due-amount")}>View All</Button>
               </div>
             </CardHeader>
             <CardContent>
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b text-muted-foreground text-xs">
-                      <th className="text-left py-2 font-medium">Name</th>
-                      <th className="text-right py-2 font-medium">Total</th>
-                      <th className="text-center py-2 font-medium">Paid</th>
-                      <th className="text-right py-2 font-medium text-destructive">DUE</th>
-                    </tr>
-                  </thead>
+                  <thead><tr className="border-b text-muted-foreground">
+                    <th scope="col" className="py-2 text-left">मरीज</th>
+                    <th scope="col" className="py-2 text-center">बकाया बिल</th>
+                    <th scope="col" className="py-2 text-right">कुल बकाया</th>
+                    <th scope="col"><span className="sr-only">बिल खोलें</span></th>
+                  </tr></thead>
                   <tbody>
-                    {pendingBills.slice(0, 12).map(bill => {
-                      const patient = bill.patients as any;
-                      const mobile = patient?.mobile || "";
-                      const total = netBillAmount(bill);
-                      const paid = Number((bill as any).amount_paid || 0);
-                      const due = Math.max(total - paid, 0);
-                      if (due <= 0) return null;
-                      return (
-                        <tr key={bill.id} className="border-b last:border-0 hover:bg-muted/30">
-                          <td className="py-2 font-medium">{patient?.name}</td>
-                          <td className="py-2 text-right font-medium">₹{total.toLocaleString()}</td>
-                          <td className="py-2 text-center">
-                            <span className="text-success font-medium">₹{paid.toLocaleString()}</span>
-                          </td>
-                          <td className="py-2 text-right">
-                            <div className="flex items-center justify-end gap-1">
-                              <span className="font-bold text-destructive">₹{due.toLocaleString()}</span>
-                              {/* Quick Pay - sirf payment update */}
-                              <Button
-                                variant="ghost" size="icon"
-                                className="h-7 w-7 text-success"
-                                onClick={() => openQuickPay(bill)}
-                                title="Quick Pay — sirf payment update karo"
-                              >
-                                <CheckCircle className="h-3 w-3" />
-                              </Button>
-                              {/* Full Edit - services + payment dono */}
-                              <Button
-                                variant="ghost" size="icon"
-                                className="h-7 w-7 text-primary"
-                                onClick={() => openFullEdit(bill)}
-                                title="Full Edit — services aur payment dono badlo"
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </Button>
-                              {/* WhatsApp Reminder */}
-                              <Button
-                                variant="ghost" size="icon"
-                                className="h-7 w-7 text-success disabled:text-muted-foreground"
-                                onClick={() => openReminder(patient, total, paid, due)}
-                                title="WhatsApp reminder"
-                                disabled={!mobile}
-                              >
-                                <MessageCircle className="h-3 w-3" />
-                              </Button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
+                    {[...dueGroups.entries()].slice(0, 12).map(([id, patientBills]) => {
+                      const total = patientBills.reduce((sum, bill) => sum + Math.round(billDue(bill) * 100), 0) / 100;
+                      return <tr key={id} className="border-b">
+                        <td className="py-2 font-medium">{patientBills[0].patients?.name || "मरीज"}{patientBills[0].patients?.address && <span className="block text-xs text-muted-foreground">{patientBills[0].patients.address}</span>}</td>
+                        <td className="text-center">{patientBills.length}</td>
+                        <td className="text-right font-semibold text-destructive">₹{total.toLocaleString("en-IN")}</td>
+                        <td className="py-2 pl-3 text-right"><Button size="sm" variant="outline" onClick={() => setSelectedDuePatient(id)}>View Billing</Button></td>
+                      </tr>;
                     })}
                   </tbody>
                 </table>
@@ -395,106 +310,38 @@ export default function Dashboard() {
           </Card>
         )}
 
+        <Dialog open={selectedDuePatient !== null} onOpenChange={open => { if (!open) setSelectedDuePatient(null); }}>
+          <DialogContent className="max-w-4xl">
+            <DialogHeader><DialogTitle>{selectedDueBills[0]?.patients?.name || "मरीज"} के बकाया बिल</DialogTitle></DialogHeader>
+            <div className="max-h-[65vh] overflow-auto">
+              {!selectedDueBills.length ? <p>इस मरीज का बाकी बकाया शून्य है।</p> : <table className="w-full text-sm">
+                <thead><tr className="border-b text-left">
+                  {["तारीख", "बिल", "बिल राशि", "छूट", "जमा", "बाकी", "कार्रवाई"].map(title => <th scope="col" key={title} className="p-2">{title}</th>)}
+                </tr></thead>
+                <tbody>{[...selectedDueBills].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).map(bill => <tr key={bill.id} className="border-b">
+                  <td className="p-2 whitespace-nowrap">{businessDate(bill.created_at) || "—"}</td>
+                  <td className="p-2">{displayBillNumber(bill)}</td>
+                  <td className="p-2">₹{Number(bill.amount).toLocaleString("en-IN")}</td>
+                  <td className="p-2">₹{Number(bill.discount || 0).toLocaleString("en-IN")}</td>
+                  <td className="p-2">₹{Number(bill.amount_paid || 0).toLocaleString("en-IN")}</td>
+                  <td className="p-2 font-semibold">₹{billDue(bill).toLocaleString("en-IN")}</td>
+                  <td className="p-2"><div className="flex gap-1">
+                    <Button variant="outline" size="sm" onClick={() => {setSelectedDuePatient(null); openQuickPay(bill);}}>भुगतान</Button>
+                    <Button variant="ghost" size="icon" title="Bill Edit" onClick={() => navigate("/billing?edit=" + encodeURIComponent(bill.id))}><Pencil className="h-4 w-4" /></Button>
+                    <Button variant="ghost" size="icon" title="WhatsApp reminder" disabled={!bill.patients?.mobile} onClick={() => openReminder(bill.patients, netBillAmount(bill), Number(bill.amount_paid || 0), billDue(bill))}><MessageCircle className="h-4 w-4" /></Button>
+                  </div></td>
+                </tr>)}</tbody>
+                <tfoot><tr><th scope="row" colSpan={5} className="p-2 text-right">कुल बकाया</th><td className="p-2 font-semibold">₹{(selectedDueBills.reduce((sum, bill) => sum + Math.round(billDue(bill) * 100), 0) / 100).toLocaleString("en-IN")}</td></tr></tfoot>
+              </table>}
+            </div>
+          </DialogContent>
+        </Dialog>
+
         {/* ── Quick Pay Dialog ── */}
         {qpBill && <CollectPayment bill={qpBill} initiallyOpen onClose={() => setQpBill(null)} />}
 
 
-        {/* ── Full Edit Dialog ── */}
-        <Dialog open={!!editBill} onOpenChange={(o) => { if (!o) setEditBill(null); }}>
-          <DialogContent className="max-w-lg">
-            <DialogHeader>
-              <DialogTitle className="flex items-center gap-2">
-                <Pencil className="h-5 w-5 text-primary" />
-                Bill Edit — {(editBill?.patients as any)?.name}
-              </DialogTitle>
-            </DialogHeader>
-            {editBill && (
-              <div className="space-y-4">
-                {/* Services edit */}
-                <div className="space-y-2">
-                  <Label>Services</Label>
-                  <div className="space-y-2 max-h-48 overflow-y-auto">
-                    {editServices.map((s, idx) => (
-                      <div key={idx} className="flex gap-2 items-center">
-                        <Select value={s.name} onValueChange={v => setEditServices(prev => prev.map((x,i) => i===idx ? {...x, name:v} : x))}>
-                          <SelectTrigger className="flex-1 h-9"><SelectValue placeholder="Service" /></SelectTrigger>
-                          <SelectContent>
-                            {SERVICE_OPTIONS.map(opt => <SelectItem key={opt} value={opt}>{opt}</SelectItem>)}
-                          </SelectContent>
-                        </Select>
-                        <Input
-                          type="number" placeholder="₹"
-                          className="w-24 h-9"
-                          value={s.amount}
-                          onChange={e => setEditServices(prev => prev.map((x,i) => i===idx ? {...x, amount:e.target.value} : x))}
-                        />
-                        {editServices.length > 1 && (
-                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive"
-                            onClick={() => setEditServices(prev => prev.filter((_,i) => i!==idx))}>
-                            <X className="h-3 w-3" />
-                          </Button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                  <Button type="button" variant="outline" size="sm" className="h-7 text-xs gap-1"
-                    onClick={() => setEditServices(prev => [...prev, {name:"", amount:""}])}>
-                    + Add Service
-                  </Button>
-                </div>
-
-                {/* Total preview */}
-                <div className="flex justify-between items-center p-3 bg-muted/50 rounded-lg">
-                  <span className="text-sm font-medium">Total Amount</span>
-                  <span className="text-lg font-bold text-primary">
-                    ₹{editServices.reduce((sum, s) => sum + (parseFloat(s.amount)||0), 0).toLocaleString()}
-                  </span>
-                </div>
-
-                {/* Payment */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <Label className="text-xs">Payment Mode</Label>
-                    <Select value={editMode} onValueChange={setEditMode}>
-                      <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="Cash">Cash</SelectItem>
-                        <SelectItem value="UPI">UPI</SelectItem>
-                        <SelectItem value="Card">Card</SelectItem>
-                        <SelectItem value="Online">Online</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="space-y-1">
-                    <Label className="text-xs">Amount Paid (₹)</Label>
-                    <Input type="number" placeholder="0" className="h-9" value={editPaid} onChange={e => setEditPaid(e.target.value)} />
-                  </div>
-                </div>
-
-                {/* Due preview */}
-                <div className="flex justify-between items-center p-2 rounded-lg border border-dashed">
-                  <span className="text-xs font-medium text-muted-foreground">Due Amount</span>
-                  <span className={`text-sm font-bold ${(editServices.reduce((sum,s) => sum+(parseFloat(s.amount)||0),0) - Number(editBill.discount || 0) - (parseFloat(editPaid)||0)) > 0 ? "text-destructive" : "text-success"}`}>
-                    ₹{Math.max(editServices.reduce((sum,s) => sum+(parseFloat(s.amount)||0),0) - Number(editBill.discount || 0) - (parseFloat(editPaid)||0), 0).toLocaleString()}
-                  </span>
-                </div>
-
-                <div className="flex gap-2">
-                  <Button onClick={handleFullEdit} disabled={editSaving} className="flex-1 gap-2">
-                    <CheckCircle className="h-4 w-4" />
-                    {editSaving ? "Saving..." : "💾 Save Changes"}
-                  </Button>
-                  <Button variant="outline" onClick={() => setEditBill(null)} className="gap-2">
-                    <X className="h-4 w-4" /> Cancel
-                  </Button>
-                </div>
-              </div>
-            )}
-          </DialogContent>
-        </Dialog>
-
-        {/* Ortho Panel */}
-        <OrthoPanel />
+        {modules.orthoPanel && <OrthoPanel />}
       </div>
     </DashboardLayout>
   );

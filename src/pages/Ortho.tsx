@@ -1,3 +1,4 @@
+import { pendingCaseFollowup } from "@/lib/plasterActive";
 import { attendedVisit } from "@/lib/followupState";
 import { isPlasterActive } from "@/lib/plasterActive";
 import { safeReportHtml, writeReportDocument, escapeHtml } from "@/lib/safeReportHtml";
@@ -17,7 +18,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Bone, Save, Send, MessageCircle, CalendarDays, Plane, Search, Pencil, CheckCircle2, PowerOff, BellRing, Shield, Plus, AlertTriangle, Check, Loader2, Clock, FileText, BarChart3, Activity, TrendingUp, Printer, Calendar, Phone, ChevronRight, Stethoscope, User } from "lucide-react";
 import { toast } from "sonner";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAddFractureCase, useFractureCases, useFollowupsAround, useUpdateFractureCase, uploadFractureXray, useFractureXrays } from "@/hooks/useOrtho";
 import { useAddPatient, useSearchPatients } from "@/hooks/useDatabase";
 import { sendSMS } from "@/services/smsService";
@@ -614,6 +615,9 @@ function DetailDialog({ open, onClose, caseData }: { open: boolean; onClose: () 
             <div style={{display:"flex",flexDirection:"column",gap:10}}>
               {/* Info */}
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                {caseData.workflow_data?.plaster_reopen_history?.map((entry: any, index: number) => (
+                  <p key={index} className="text-xs">वापस Active · {fmtDate(entry.changed_at)} · {entry.reason}</p>
+                ))}
                 {[["Plaster",caseData.plaster_type||"—"],["Fracture",caseData.fracture_type||"—"],["Plaster Date",fmtDate(caseData.plaster_date)],["Next FU",fmtDate(caseData.next_followup_date)]].map(([l,v])=>(
                   <div key={l} style={{background:"#f8fafc",borderRadius:10,padding:"8px 12px"}}>
                     <p style={{fontSize:10,color:"#94a3b8",textTransform:"uppercase",marginBottom:2}}>{l}</p>
@@ -972,6 +976,8 @@ function ActiveCard({ c, onDetail, onEdit, onRemove, onFuDone, onReschedule, onF
 // ─── Main Page ────────────────────────────────
 export default function Ortho() {
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const caseId = params.get("case");
   const today = todayIso();
   const { data: cases=[], refetch: refetchCases }       = useFractureCases();
   const { data: followups=[], refetch: refetchFollowups } = useFollowupsAround();
@@ -1018,8 +1024,8 @@ export default function Ortho() {
 
   // ── Stats ──
   const { todayFuList, missedFuList } = useMemo(()=>({
-    todayFuList:  (followups as any[]).filter(c=>c.next_followup_date===today),
-    missedFuList: (followups as any[]).filter(c=>c.next_followup_date&&c.next_followup_date<today&&isPlasterActive(c)&&!attendedVisit(c)),
+    todayFuList:  (followups as any[]).filter(c=>c.next_followup_date===today && pendingCaseFollowup(c,today)),
+    missedFuList: (followups as any[]).filter(c=>c.next_followup_date&&c.next_followup_date<today&&pendingCaseFollowup(c,today)),
   }), [followups, today]);
 
   const activeCases    = useMemo(()=>(cases as any[]).filter(c=>isPlasterActive(c)), [cases]);
@@ -1034,6 +1040,28 @@ export default function Ortho() {
   // ── Dialogs ──
   const [editCase, setEditCase]         = useState<any>(null);
   const [detailCase, setDetailCase]     = useState<any>(null);
+  const [reopenCase, setReopenCase] = useState<any>(null);
+  const [reopenReason, setReopenReason] = useState("");
+  useEffect(() => {
+    if (!caseId) return;
+    const chosen = cases.find(item => String(item.id).replace(/^local_/, "") === caseId.replace(/^local_/, ""));
+    if (chosen) {
+      setDetailCase(chosen);
+      setParams({}, { replace: true });
+    }
+  }, [caseId, cases, setParams]);
+
+  const reopenPlaster = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!reopenCase || !reopenReason.trim() || updateCase.isPending) return;
+    try {
+      await updateCase.mutateAsync({ id: reopenCase.id, _reopenPlasterReason: reopenReason } as any);
+      toast.success("प्लास्टर फिर Active है। सुधार हिस्ट्री में दर्ज है।");
+      setReopenCase(null);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "प्लास्टर की स्थिति बदल नहीं पाई।");
+    }
+  };
   const [removeTarget, setRemoveTarget] = useState<any>(null);
   const [removeBusy, setRemoveBusy]     = useState(false);
   const [fuDoneCase, setFuDoneCase]     = useState<any>(null);
@@ -1065,7 +1093,7 @@ export default function Ortho() {
 
   // ── Calendar ──
   const next7    = useMemo(()=>Array.from({length:7},(_,i)=>addDays(today,i)), [today]);
-  const fuByDate = useMemo(()=>{ const m: Record<string,any[]>={}; (followups as any[]).forEach(f=>{ if(f.next_followup_date)(m[f.next_followup_date]||=[]).push(f); }); return m; }, [followups]);
+  const fuByDate = useMemo(()=>{ const m: Record<string,any[]>={}; (followups as any[]).forEach(f=>{ if(pendingCaseFollowup(f,today))(m[f.next_followup_date]||=[]).push(f); }); return m; }, [followups,today]);
   const [todayBusy, setTodayBusy] = useState(false);
   const sendTodayReminders = async () => {
     if(!todayFuList.length) return toast.error("Aaj koi FU nahi");
@@ -1380,6 +1408,7 @@ export default function Ortho() {
                       <button onClick={()=>c.patient_id && navigate(`/patient-profile/${c.patient_id}`)} style={{padding:"6px 10px",borderRadius:8,border:"1.5px solid #e2e8f0",background:"#fff",cursor:"pointer",display:"flex",alignItems:"center",gap:3,fontSize:11,color:"#0ea5e9",fontWeight:600}}>
                         <User style={{width:12,height:12}}/>Profile
                       </button>
+                      {c.plaster_status === "Removed" && <Button size="sm" variant="outline" onClick={() => {setReopenCase(c);setReopenReason("");}}>वापस Active करें</Button>}
                       <button onClick={()=>printRemovalSlip(c)} style={{padding:"6px 10px",borderRadius:8,border:"1.5px solid #e2e8f0",background:"#f0fdf4",cursor:"pointer",display:"flex",alignItems:"center",gap:3,fontSize:11,color:"#16a34a",fontWeight:600}}>
                         <Printer style={{width:12,height:12}}/>Slip
                       </button>
@@ -1401,6 +1430,17 @@ export default function Ortho() {
       {/* DIALOGS */}
       <EditDialog open={!!editCase} onClose={()=>setEditCase(null)} caseData={editCase}/>
       <DetailDialog open={!!detailCase} onClose={()=>setDetailCase(null)} caseData={detailCase}/>
+      <Dialog open={!!reopenCase} onOpenChange={open => { if (!open && !updateCase.isPending) setReopenCase(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>प्लास्टर वापस Active करें</DialogTitle></DialogHeader>
+          <form className="space-y-3" onSubmit={reopenPlaster}>
+            <p>{reopenCase?.patients?.name} · {reopenCase?.side} {reopenCase?.body_part}</p>
+            <Label htmlFor="reopen-reason">सुधार का कारण</Label>
+            <Input id="reopen-reason" required value={reopenReason} onChange={event => setReopenReason(event.target.value)} />
+            <Button type="submit" disabled={updateCase.isPending || !reopenReason.trim()}>सुधार सेव करें</Button>
+          </form>
+        </DialogContent>
+      </Dialog>
       <FuDoneDialog open={!!fuDoneCase} onClose={()=>setFuDoneCase(null)} caseData={fuDoneCase} onDone={handleFuDone}/>
       <FractureProfileDialog open={!!fractureProfileCase} onClose={()=>setFractureProfileCase(null)} caseData={fractureProfileCase}/>
       <RescheduleDialog open={!!rescheduleCase} onClose={()=>setRescheduleCase(null)} caseData={rescheduleCase}/>
