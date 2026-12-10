@@ -582,7 +582,8 @@ function DetailDialog({ open, onClose, caseData }: { open: boolean; onClose: () 
   const mob  = caseData.patients?.mobile||"—";
   const bp   = `${caseData.side||""} ${caseData.body_part||""}`.trim();
   const pct  = healPct(caseData.plaster_date, caseData.followup_days);
-  const dLeft = caseData.next_followup_date ? diffDays(todayIso(), caseData.next_followup_date) : null;
+  const needsReminder = pendingCaseFollowup(caseData);
+  const dLeft = needsReminder ? diffDays(todayIso(), caseData.next_followup_date) : null;
 
   return (
     <Dialog open={open} onOpenChange={v => !v && onClose()}>
@@ -595,7 +596,7 @@ function DetailDialog({ open, onClose, caseData }: { open: boolean; onClose: () 
               </div>
               <div>
                 <p style={{fontWeight:800,fontSize:15,margin:0}}>{name}</p>
-                <p style={{fontSize:11,color:"#6b7280",margin:0}}>{bp} · {caseData.plaster_type}</p>
+                <p style={{fontSize:11,color:"#6b7280",margin:0}}>{caseData.patients?.address || "गाँव दर्ज नहीं"} · {bp} · {caseData.plaster_type}</p>
               </div>
             </div>
           </DialogTitle>
@@ -642,7 +643,7 @@ function DetailDialog({ open, onClose, caseData }: { open: boolean; onClose: () 
               {/* SMS Buttons */}
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
                 {[
-                  ["🔔 FU Reminder", ()=>send("followup_reminder", tplReminder(name, caseData.next_followup_date||""))],
+                  ...(needsReminder ? [["🔔 FU Reminder", () => send("followup_reminder", tplReminder(name, caseData.next_followup_date))]] : []),
                   ["🛡 Precaution",   ()=>send("precaution", tplPrecaution(name, bp, caseData.next_followup_date||""))],
                   ["🥛 Diet Tips",    ()=>send("diet_tips", tplDiet(name, caseData.body_part||""))],
                   ["🏃 Exercises",    ()=>send("exercise", tplExercise(name, caseData.body_part||""))],
@@ -1106,7 +1107,7 @@ export default function Ortho() {
   const [leaves, setLeavesState] = useState<string[]>(getLeaves());
   const [leaveDate, setLeaveDate] = useState(today);
   const [leaveBusy, setLeaveBusy] = useState(false);
-  const leaveAffected = useMemo(()=>(followups as any[]).filter(f=>f.next_followup_date===leaveDate), [followups, leaveDate]);
+  const leaveAffected = useMemo(() => followups.filter(f => f.next_followup_date === leaveDate && pendingCaseFollowup(f, today)), [followups, leaveDate, today]);
   const saveLeaves    = (l: string[]) => { setLeaveStore(l); setLeavesState(l); };
   const [longFrom, setLongFrom]   = useState(today); const [longTo, setLongTo] = useState(addDays(today,3)); const [longBusy, setLongBusy] = useState(false); const [longConfirm, setLongConfirm] = useState(false);
 

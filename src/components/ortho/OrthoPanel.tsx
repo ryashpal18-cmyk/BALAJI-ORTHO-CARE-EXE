@@ -937,13 +937,13 @@ export function OrthoPanel() {
           <div className="space-y-2 max-h-80 overflow-auto">
             {!dayItems.length && <p className="text-sm text-muted-foreground text-center py-4">No follow-ups</p>}
             {dayItems.map((c: any) => (
-              <div key={c.id} className="flex items-center justify-between py-2 border-b last:border-0">
+              <button type="button" key={c.id} onClick={() => navigate("/ortho?case=" + encodeURIComponent(c.id))} className="flex w-full items-center justify-between border-b py-2 text-left last:border-0 hover:bg-muted">
                 <div>
-                  <p className="text-sm font-medium">{c.patients?.name}</p>
-                  <p className="text-xs text-muted-foreground">{c.side} {c.body_part} · {c.plaster_type}</p>
+                  <p className="text-sm font-medium">{c.patients?.name} · {c.patients?.address || "गाँव दर्ज नहीं"}</p>
+                  <p className="text-xs text-muted-foreground">{c.next_followup_date} · {c.side} {c.body_part} · {c.plaster_type}</p>
                 </div>
-                <Badge variant="outline">{isPlasterActive(c) ? "Active" : isPlasterExpired(c) ? "Inactive" : c.plaster_status}</Badge>
-              </div>
+                <Badge variant="outline">Active</Badge>
+              </button>
             ))}
           </div>
         </DialogContent>

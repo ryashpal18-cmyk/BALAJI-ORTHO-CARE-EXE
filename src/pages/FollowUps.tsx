@@ -48,7 +48,7 @@ export default function FollowUps() {
     {isLoading && <p>लोड हो रहा है…</p>}{error && <p role="alert">रिकॉर्ड लोड नहीं हुए। दोबारा खोलें।</p>}
     {!isLoading && !error && !rows.length && <p>इस सूची में कोई केस नहीं है।</p>}
     {rows.map(c => <div key={c.id} className="rounded-lg border p-4 space-y-2">
-      <p className="font-semibold">{c.patients?.name || "मरीज"} · {c.patients?.mobile || "मोबाइल उपलब्ध नहीं"}</p>
+      <p className="font-semibold">{c.patients?.name || "मरीज"} · {c.patients?.address || "गाँव दर्ज नहीं"} · {c.patients?.mobile || "मोबाइल उपलब्ध नहीं"}</p>
       <p>{c.body_part} · Follow-up: {c.next_followup_date || "दर्ज नहीं"} {c.next_followup_date && c.next_followup_date < today && !attendedVisit(c) ? " · छूटा हुआ" : ""}</p>
       <p>स्थिति: {(c as any).workflow_data?.followup_state || "तय है"}</p><div className="flex gap-2">{["आ गया","नहीं आया"].map(state=><Button key={state} disabled={saving||!c.next_followup_date} variant="outline" onClick={async()=>{setSaving(true);try{await offlineUpdate("fracture_cases",c.id,{_workflowPatch:{followup_state:state,followup_for:c.next_followup_date,followup_checked_at:new Date().toISOString()}});await qc.invalidateQueries();}catch(e:any){toast({title:e.message,variant:"destructive"});}finally{setSaving(false);}}}>{state}</Button>)}{attendedVisit(c) && <Button variant="outline" disabled={saving} onClick={async () => {
         setSaving(true);
@@ -66,8 +66,9 @@ export default function FollowUps() {
           {item.checked_at && " · " + new Date(item.checked_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}
         </li>)}</ul>
       </details>}
-      <VillageMessagePanel patientIds={[c.patient_id]} title={"Follow-up: "+(c.patients?.name||"मरीज")}/><p>डॉक्टर द्वारा तय cast removal: {removalFor(c) || "दर्ज नहीं"}</p>
+      {!attendedVisit(c) && <VillageMessagePanel patientIds={[c.patient_id]} title={"Follow-up: "+(c.patients?.name||"मरीज")}/>}<p>डॉक्टर द्वारा तय cast removal: {removalFor(c) || "दर्ज नहीं"}</p>
       <div className="flex flex-wrap gap-2"><Button variant="outline" onClick={() => setEditing({ ...c, followup:c.next_followup_date || "", removal:removalFor(c) })}>तारीख दर्ज / बदलें</Button>
+        <Button variant="outline" onClick={() => navigate("/ortho?case=" + encodeURIComponent(c.id))}>Ortho केस खोलें</Button>
         <Button variant="outline" onClick={() => navigate("/patient-profile/" + c.patient_id)}>मरीज की हिस्ट्री</Button></div>
       {editing?.id === c.id && <div className="grid gap-3 rounded bg-muted p-3 sm:grid-cols-2">
         <div><Label>अगला follow-up</Label><Input type="date" value={editing.followup} onChange={e => setEditing({ ...editing, followup:e.target.value })} /></div>
