@@ -1,7 +1,7 @@
 name: Build Windows EXE
 on:
   push:
-    branches: [main, fix/clinic-review-55]
+    branches: [main, fix/clinic-review-55, feat/balaji-sms-gateway]
   workflow_dispatch:
 env:
   PUPPETEER_SKIP_DOWNLOAD: "true"
@@ -43,6 +43,7 @@ jobs:
           node tests/deep-audit.cjs
           node tests/audit-26.cjs
           node tests/sms-offline.cjs
+          node tests/balaji-sms-gateway.cjs
           node tests/messaging-recovery.cjs
           node tests/media-policy.cjs
           node tests/core-offline.cjs

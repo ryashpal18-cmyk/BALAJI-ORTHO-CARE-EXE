@@ -23,7 +23,25 @@ function normalizeApiUrl(value) {
   return url.href;
 }
 
+function normalizeBalajiUrl(value) {
+  const input = boundedString(value, 'Balaji Gateway URL', MAX_API_URL_LENGTH);
+  let url;
+  try { url = new URL(input); }
+  catch { throw new Error('Balaji Gateway URL is invalid'); }
+  const local = url.origin === 'http://127.0.0.1:8787';
+  if ((!local && url.protocol !== 'https:') || !url.hostname || url.username || url.password ||
+      url.hash || url.search || !['/', '/api/messages'].includes(url.pathname))
+    throw new Error('Enter the gateway HTTPS address or http://127.0.0.1:8787');
+  return url.origin + '/api/messages';
+}
+
 function validateTextBeeConfig(input) {
+  if (input?.provider === 'balaji') {
+    const apiKey = boundedString(input.apiKey, 'Balaji Gateway API key', MAX_API_KEY_LENGTH);
+    if (apiKey.length < 24) throw new Error('Balaji Gateway API key must be at least 24 characters');
+    return { provider: 'balaji', apiUrl: normalizeBalajiUrl(input.apiUrl), apiKey };
+  }
+  if (input?.provider && input.provider !== 'textbee') throw new Error('Unknown SMS gateway');
   return {
     apiUrl: normalizeApiUrl(input?.apiUrl),
     apiKey: boundedString(input?.apiKey, 'TextBee API key', MAX_API_KEY_LENGTH),
@@ -84,6 +102,7 @@ function createTextBeeConfig({ file, safeStorage, fs, logger }) {
     return {
       available: true,
       configured: true,
+      ...(config.provider === 'balaji' ? { provider: 'balaji' } : {}),
       apiUrl: `${url.origin}${url.pathname === '/' ? '/' : '/…'}`,
       apiKey: '••••••••',
       deviceId: redact(config.deviceId),
@@ -92,4 +111,4 @@ function createTextBeeConfig({ file, safeStorage, fs, logger }) {
   return { get: read, save, clear, status, isConfigured: () => !!read() };
 }
 
-module.exports = { createTextBeeConfig, validateTextBeeConfig, normalizeApiUrl };
+module.exports = { createTextBeeConfig, validateTextBeeConfig, normalizeApiUrl, normalizeBalajiUrl };

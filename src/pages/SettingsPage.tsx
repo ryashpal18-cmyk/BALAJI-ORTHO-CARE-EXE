@@ -31,7 +31,9 @@ import { toast } from "@/hooks/use-toast";
 
 // ── Tab type ──
 type Tab = "clinic" | "dashboard" | "users" | "sms" | "backup" | "about";
+type SmsProvider = "textbee" | "balaji";
 type TextBeeStatus = {
+  provider?: SmsProvider;
   available: boolean;
   configured: boolean;
   apiUrl: string;
@@ -85,6 +87,7 @@ export default function SettingsPage() {
   const [editingUser,  setEditingUser]  = useState<StaffUser | null>(null);
 
   // ── TextBee SMS ──
+  const [smsProvider, setSmsProvider] = useState<SmsProvider>("textbee");
   const [textBeeUrl, setTextBeeUrl] = useState("");
   const [textBeeKey, setTextBeeKey] = useState("");
   const [textBeeDeviceId, setTextBeeDeviceId] = useState("");
@@ -130,7 +133,10 @@ export default function SettingsPage() {
       setTextBeeStatus({ available: false, configured: false, apiUrl: "", apiKey: "", deviceId: "" });
       return;
     }
-    void bridge.status().then(setTextBeeStatus).catch(() => {
+    void bridge.status().then((status: TextBeeStatus) => {
+      setTextBeeStatus(status);
+      setSmsProvider(status.provider ?? "textbee");
+    }).catch(() => {
       setTextBeeStatus({ available: false, configured: false, apiUrl: "", apiKey: "", deviceId: "" });
     });
   }, [tab, isAdmin]);
@@ -327,6 +333,7 @@ export default function SettingsPage() {
     setTextBeeBusy(true);
     try {
       const status = await (window as any).electron?.textBee?.save({
+        provider: smsProvider,
         apiUrl: textBeeUrl,
         apiKey: textBeeKey,
         deviceId: textBeeDeviceId,
@@ -335,23 +342,23 @@ export default function SettingsPage() {
       setTextBeeStatus(status);
       setTextBeeKey("");
       setShowTextBeeKey(false);
-      toast({ title: "TextBee SMS saved", description: "API key encrypted desktop storage mein save hui." });
+      toast({ title: "SMS gateway saved", description: "API key encrypted desktop storage mein save hui." });
     } catch (error: any) {
-      toast({ title: "TextBee settings save nahi hui", description: error?.message || "Secure storage unavailable", variant: "destructive" });
+      toast({ title: "SMS settings save nahi hui", description: error?.message || "Secure storage unavailable", variant: "destructive" });
     } finally { setTextBeeBusy(false); }
   };
 
   const handleClearTextBee = async () => {
-    if (!window.confirm("Saved TextBee SMS configuration clear karein? Pending SMS configuration dobara save hone tak nahi bheje jayenge.")) return;
+    if (!window.confirm("Saved SMS gateway configuration clear karein? Pending SMS configuration dobara save hone tak nahi bheje jayenge.")) return;
     setTextBeeBusy(true);
     try {
       const status = await (window as any).electron?.textBee?.clear();
       if (!status) throw new Error("Secure desktop settings are unavailable");
       setTextBeeStatus(status);
       setTextBeeUrl(""); setTextBeeKey(""); setTextBeeDeviceId(""); setShowTextBeeKey(false);
-      toast({ title: "TextBee SMS configuration cleared" });
+      toast({ title: "SMS gateway configuration cleared" });
     } catch (error: any) {
-      toast({ title: "TextBee settings clear nahi hui", description: error?.message || "Try again", variant: "destructive" });
+      toast({ title: "SMS settings clear nahi hui", description: error?.message || "Try again", variant: "destructive" });
     } finally { setTextBeeBusy(false); }
   };
 
@@ -954,7 +961,7 @@ export default function SettingsPage() {
             <CardHeader>
               <CardTitle style={{ fontSize: "15px", display: "flex", alignItems: "center", gap: "8px" }}>
                 <KeyRound style={{ width: "16px", height: "16px", color: "#1e57b0" }} />
-                TextBee SMS Gateway
+                SMS Gateway
               </CardTitle>
             </CardHeader>
             <CardContent style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
@@ -964,20 +971,35 @@ export default function SettingsPage() {
                 </p>
                 {textBeeStatus?.configured && (
                   <div style={{ fontSize: "12px", color: "#475569", marginTop: "6px", display: "grid", gap: "3px" }}>
+                    <span>Provider: {textBeeStatus.provider === "balaji" ? "Balaji SMS Gateway" : "TextBee"}</span>
                     <span>API URL: {textBeeStatus.apiUrl}</span>
                     <span>API key: {textBeeStatus.apiKey}</span>
-                    <span>Device ID: {textBeeStatus.deviceId}</span>
+                    {textBeeStatus.deviceId && <span>Device ID: {textBeeStatus.deviceId}</span>}
                   </div>
                 )}
               </div>
 
               <p style={{ fontSize: "12px", color: "#64748b" }}>
-                पुरानी key को पहले TextBee Dashboard में revoke/rotate करें, फिर नई API URL, key और Device ID यहाँ save करें। Credentials Electron secure storage में encrypted रहेंगी; saved API key renderer को वापस नहीं भेजी जाती।
+                Gateway से मिली API key यहाँ डालें। API key इस PC पर सुरक्षित रूप से सेव रहेगी।
               </p>
 
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                <Label style={{ fontSize: "12px", fontWeight: 600 }}>TextBee HTTPS API URL</Label>
-                <Input type="url" maxLength={2048} placeholder="https://api.textbee.dev/..." value={textBeeUrl} onChange={e => setTextBeeUrl(e.target.value)} autoComplete="off" />
+                <Label htmlFor="sms-provider">SMS provider</Label>
+                <select id="sms-provider" className="rounded-md border bg-background px-3 py-2"
+                  value={smsProvider} disabled={textBeeBusy}
+                  onChange={event => {
+                    setSmsProvider(event.target.value as SmsProvider);
+                    setTextBeeUrl("");
+                    setTextBeeKey("");
+                    setShowTextBeeKey(false);
+                  }}>
+                  <option value="textbee">TextBee</option>
+                  <option value="balaji">Balaji SMS Gateway</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                <Label htmlFor="sms-gateway-url" style={{ fontSize: "12px", fontWeight: 600 }}>{smsProvider === "balaji" ? "Balaji Gateway address" : "TextBee HTTPS API URL"}</Label>
+                <Input id="sms-gateway-url" type="url" maxLength={2048} placeholder={smsProvider === "balaji" ? "https://sms.example.com" : "https://api.textbee.dev/..."} value={textBeeUrl} onChange={e => setTextBeeUrl(e.target.value)} autoComplete="off" />
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                 <Label style={{ fontSize: "12px", fontWeight: 600 }}>API Key</Label>
@@ -988,10 +1010,12 @@ export default function SettingsPage() {
                   </button>
                 </div>
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                <Label style={{ fontSize: "12px", fontWeight: 600 }}>Device ID</Label>
-                <Input maxLength={256} value={textBeeDeviceId} onChange={e => setTextBeeDeviceId(e.target.value)} autoComplete="off" />
-              </div>
+              {smsProvider === "textbee" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  <Label htmlFor="sms-device-id" style={{ fontSize: "12px", fontWeight: 600 }}>Device ID</Label>
+                  <Input id="sms-device-id" maxLength={256} value={textBeeDeviceId} onChange={e => setTextBeeDeviceId(e.target.value)} autoComplete="off" />
+                </div>
+              )}
 
               <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                 <Button onClick={handleSaveTextBee} disabled={textBeeBusy || textBeeStatus?.available === false} style={{ gap: "6px" }}>

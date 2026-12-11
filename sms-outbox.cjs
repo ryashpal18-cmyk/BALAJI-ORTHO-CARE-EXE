@@ -1,6 +1,7 @@
 'use strict';
 const { createHash } = require('crypto');
 const { createMessagingLog } = require('./messaging-log.cjs');
+const { normalizeBalajiUrl } = require('./textbee-config.cjs');
 // A failure that happened BEFORE the request could leave this PC (DNS, refused/unreachable
 // connection, connect timeout, TLS handshake) proves nothing was delivered, so a later retry
 // cannot create a duplicate SMS. Anything else (our own timeout, reset mid-request, 5xx,
@@ -43,21 +44,33 @@ function createSmsSender({ store, getConfig, fetchImpl = fetch, timeoutMs = 1500
       let gateway;
       try { gateway = getConfig?.(); }
       catch { return { ok: false, error: 'Secure SMS gateway configuration unavailable' }; }
-      const { apiUrl, apiKey, deviceId } = gateway || {};
-      if (!apiUrl || !apiKey || !deviceId) return { ok: false, error: 'SMS gateway configuration missing' };
+      const { apiUrl, apiKey, deviceId, provider } = gateway || {};
+      const balaji = provider === 'balaji';
+      if (!apiUrl || !apiKey || (!balaji && !deviceId)) return { ok: false, error: 'SMS gateway configuration missing' };
       let url; try { url = new URL(apiUrl); } catch { return { ok: false, error: 'Invalid SMS gateway URL' }; }
-      if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'api.textbee.dev' || (url.port && url.port !== '443'))
+      let destination = apiUrl;
+      if (balaji) {
+        try { destination = normalizeBalajiUrl(apiUrl); }
+        catch { return { ok: false, error: 'Invalid Balaji SMS Gateway URL' }; }
+      } else if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'api.textbee.dev' || (url.port && url.port !== '443')) {
         return { ok: false, error: 'SMS gateway must use api.textbee.dev over HTTPS' };
+      }
       const digits = String(mobile || '').replace(/\D/g, '');
       const num = digits.length === 10 ? '91' + digits : digits;
       if (!/^91[6-9]\d{9}$/.test(num) || !message) return { ok: false, error: 'Invalid SMS recipient or message' };
       store.metaSet(key, { fingerprint, state: 'dispatching' }); // Failure here must prevent network dispatch.
+      const headers = { 'Content-Type': 'application/json', 'x-api-key': apiKey };
+      let payload = { deviceId, recipients: [num], message };
+      if (balaji) {
+        headers['Idempotency-Key'] = createHash('sha256').update(requestId).digest('hex');
+        payload = { number: '+' + num, message };
+      }
       const controller = new AbortController();
       let timer;
       try {
         const response = await Promise.race([
-          fetchImpl(apiUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey },
-            body: JSON.stringify({ deviceId, recipients: [num], message }), signal: controller.signal }),
+          fetchImpl(destination, { method: 'POST', headers, redirect: 'error',
+            body: JSON.stringify(payload), signal: controller.signal }),
           new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(new Error('SMS request timed out')); }, timeoutMs); }),
         ]);
         if (!response.ok) {

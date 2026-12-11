@@ -44,7 +44,7 @@ export default function SmsLogs() {
   };
   // Unconfirmed SMS: staff gateway check karne ke baad khud faisla leta hai (auto-resend kabhi nahi).
   const resend = async (queueId: number) => {
-    if (!window.confirm("Gateway (TextBee) me check kar liya? Agar SMS pehle hi chala gaya ho to patient ko duplicate SMS jayega. Dobara bhejein?")) return;
+    if (!window.confirm("SMS gateway me check kar liya? Agar SMS pehle hi chala gaya ho to patient ko duplicate SMS jayega. Dobara bhejein?")) return;
     setBusyId(queueId);
     try {
       const entry = (await queueGetAll()).find(q => q.id === queueId && q.op === "sms");
